@@ -55,9 +55,10 @@ Setup fields:
 
 - role: field PC uploader or management PC downloader
 - PC name: local program identity used for status files
+- uploader source profile: legacy performance inspector, Current MES, or RANC Auto Inspector
 - Drive root folder ID
-- uploader machine name, default `성능검사기_1`
-- uploader log root folder, usually `E:\`
+- uploader machine name, for example `성능검사기_1`, `current-mes-01`, or `ranc-01`
+- uploader log root folder; its meaning depends on the selected source profile
 - downloader download root folder
 
 The setup dialog includes a local folder browser. It shows drives and folders from the current PC, hides files, and validates the selected folder immediately. For uploaders, validation checks whether the expected source folders are present. For downloaders, validation checks whether the destination can be created and written.
@@ -65,6 +66,8 @@ The setup dialog includes a local folder browser. It shows drives and folders fr
 Saving setup does not run Doctor and does not register the scheduler. After saving, run Doctor manually from the dashboard and review the result before registering the scheduled task.
 
 If setup changes are saved while a scheduled task is already registered, the dashboard unregisters the old task and shows that Scheduler registration is needed again.
+
+`pc_id` is the stable identity used for Drive status filenames. Every simultaneously active PC or portable copy must use a unique `pc_id`; do not run cloned installations with the same value.
 
 ## 3. Uploader Config
 
@@ -75,6 +78,7 @@ Required values:
 ```yaml
 role: uploader
 pc_id: field-pc-01
+source_profile: legacy_summary
 group_name: Array_MIC
 machine_id: 성능검사기_1
 drive_root_folder_id: replace-with-google-drive-folder-id
@@ -97,7 +101,15 @@ scheduler:
   task_name:
 ```
 
-Only these source folders are scanned:
+`source_profile` accepts:
+
+- `legacy_summary` (default): existing Array_MIC performance-inspector summaries
+- `current_mes_daily`: Current MES daily result CSVs
+- `ranc_daily`: RANC Auto Inspector daily result CSVs
+
+Use only one profile on each dedicated application PC. The dashboard sets `group_name` to `Array_MIC`, `Current_Mes`, or `ANCR_Sensor` when the corresponding profile is selected. It keeps the operator-entered `source_root` and `machine_id`, so verify both after changing profiles.
+
+For `legacy_summary`, `source_root` is the parent of these source folders:
 
 ```yaml
 log_type_mappings:
@@ -111,6 +123,60 @@ ignore_dirs:
 ```
 
 The uploader processes only date folders named exactly `YYYYMMDD` and CSV files whose name contains `总数据`.
+
+For a Current MES-only PC, edit the actual `configs\active.yaml` to use:
+
+```yaml
+role: uploader
+pc_id: current-mes-pc-01
+source_profile: current_mes_daily
+group_name: Current_Mes
+machine_id: current-mes-01
+source_root: 'C:\Users\USER\trip-work\py\shinwha\0 release\Current_Mes_SW\logs'
+```
+
+The scanner accepts only:
+
+```text
+{Digital|Analog|ANCRMIC|ANCRSensor}\YYMMDD\YYMMDD_Current_{type}.csv
+```
+
+The Drive destination is:
+
+```text
+logs/Current_Mes/{type}/{machine_id}/YYMMDD/YYMMDD_{type}.csv
+```
+
+For a RANC Auto Inspector-only PC, edit the actual `configs\active.yaml` to use:
+
+```yaml
+role: uploader
+pc_id: ranc-pc-01
+source_profile: ranc_daily
+group_name: ANCR_Sensor
+machine_id: ranc-01
+source_root: 'C:\Users\USER\trip-work\py\shinwha\0 release\RANC_Auto_Inspector\data\output_results'
+```
+
+The scanner accepts only:
+
+```text
+{X|Y|Z}\YYMMDD\YYMMDD_RANC_{group}.csv
+```
+
+The Drive destination is:
+
+```text
+logs/ANCR_Sensor/{X|Y|Z}/{machine_id}/YYMMDD/YYMMDD_{X|Y|Z}.csv
+```
+
+`data\input_logs`, the legacy `inspection_results.csv`, and the continuously appended `inspector.log` are not included.
+
+The two daily profiles enforce a D+1 finalized-file policy in Vietnam time (ICT, UTC+07:00). A candidate must have a filename/folder date before today and must also be older than `file_stable_minutes`. For example, a `260731` file remains deferred throughout 2026-07-31 in Vietnam and first becomes eligible at Vietnam midnight on 2026-08-01. This prevents a partially written daily file from being uploaded and later turning into a Drive conflict.
+
+Both dedicated PCs must use the Windows Vietnam time zone (ICT, UTC+07:00). Doctor checks this for the daily profiles and reports a timezone failure when the PC is not on UTC+07:00.
+
+Daily CSV headers are validated before upload. Current MES requires a UTF-8 BOM and its exact 8-column header; RANC requires BOM-free UTF-8 and its exact 9-column header. Empty files, header decoding failures, and header mismatches are counted as `invalid_content` and are never uploaded.
 
 ## 4. Downloader Config
 
@@ -138,12 +204,21 @@ scheduler:
   task_name:
 include_groups:
   - Array_MIC
+  - Current_Mes
+  - ANCR_Sensor
 include_log_types:
   - PAS
   - "3203"
   - "3903"
   - LITE
   - SMIC
+  - Digital
+  - Analog
+  - ANCRMIC
+  - ANCRSensor
+  - X
+  - Y
+  - Z
 ```
 
 ## 5. OAuth Setup
@@ -161,6 +236,8 @@ Doctor should report:
 ```text
 doctor: config=ok auth=ok drive_root=ok write_status=ok
 ```
+
+For `current_mes_daily` and `ranc_daily`, Doctor must also report `source_timezone=ok`.
 
 ## 6. Scheduler Registration
 
@@ -214,3 +291,19 @@ Operational conflict rule:
 - Check `status --details` and `{state_dir}\logs\app.log`.
 - Compare the local source or destination file with the Drive file manually.
 - Decide which file should be retained before deleting or renaming anything.
+
+## 9. Safe Portable Upgrade
+
+Do not delete the existing portable directory and replace it with an empty new directory. Use this sequence:
+
+1. Confirm no job is running, unregister the Scheduler task, and close the dashboard.
+2. Back up the entire portable directory.
+3. Preserve these directories when applying the new program files:
+   - `configs`: includes the effective `active.yaml`
+   - `runtime`: includes OAuth tokens, SQLite state, and application logs
+   - `secrets`: includes the OAuth client file
+   - `python`: the bundled portable Python runtime
+4. Apply the new program files without deleting or replacing those four directories.
+5. Update the effective `configs\active.yaml` through Setup or by editing that file directly. Updating `examples\uploader.config.yaml` or another template does not modify an existing installation.
+6. Start the dashboard and check Config Summary. Run Auth only if the preserved token is no longer valid, then run Doctor, Dry-run, and Once in that order.
+7. Register the Scheduler task again only after the manual Once run succeeds.

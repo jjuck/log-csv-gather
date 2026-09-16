@@ -19,6 +19,10 @@ class FakeDriveAdapter:
         self.files_by_path: dict[str, StoredFile] = {}
         self.json_by_path: dict[str, dict[str, Any]] = {}
         self._next_id = 1
+        self.root_probe_count = 0
+
+    def probe_root_folder(self) -> None:
+        self.root_probe_count += 1
 
     def put_file(self, path: str, content: bytes, modified_time: str = "2026-06-18T10:00:00Z") -> DriveFile:
         drive_file = DriveFile(

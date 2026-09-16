@@ -1,4 +1,5 @@
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from log_csv_gather.state import ActionResult, DownloadRecord, StateRepository, UploadRecord, reset_state_database
 
@@ -28,6 +29,45 @@ def test_upload_state_skips_uploaded_retries_failed_and_preserves_conflict(tmp_p
 
     repo.upsert_upload(uploaded.with_status("conflict", last_error="different content"))
     assert repo.should_process_upload(uploaded.drive_path, uploaded.source_size, uploaded.content_hash) is False
+
+
+def test_upload_state_skips_hash_when_uploaded_metadata_is_unchanged(tmp_path: Path) -> None:
+    repo = StateRepository(tmp_path / "state.sqlite")
+    uploaded = UploadRecord(
+        source_path="C:/Current_Mes_SW/logs/Digital/260730/260730_Current_Digital.csv",
+        drive_file_id="drive-1",
+        drive_path="logs/Current_Mes/Digital/current-mes-01/260730/260730_Digital.csv",
+        group_name="Current_Mes",
+        log_type="Digital",
+        machine_id="current-mes-01",
+        source_date_yyyymmdd="20260730",
+        target_date_yymmdd="260730",
+        source_size=123,
+        source_mtime=456.5,
+        content_hash="hash",
+        status="uploaded",
+    )
+    repo.upsert_upload(uploaded)
+
+    assert repo.should_hash_upload(uploaded.drive_path, 123, 456.5) is False
+    assert repo.should_hash_upload(uploaded.drive_path, 124, 456.5) is True
+    assert repo.should_hash_upload("logs/new.csv", 123, 456.5) is True
+
+    repo.upsert_upload(uploaded.with_status("failed", last_error="network"))
+    assert repo.should_hash_upload(uploaded.drive_path, 123, 456.5) is True
+
+    repo.upsert_upload(uploaded.with_status("conflict", last_error="different content"))
+    assert repo.should_hash_upload(uploaded.drive_path, 124, 999.0) is False
+
+
+def test_state_connections_release_database_for_immediate_windows_cleanup(tmp_path: Path) -> None:
+    with TemporaryDirectory(dir=tmp_path) as temp_dir:
+        db_path = Path(temp_dir) / "state.sqlite"
+        repo = StateRepository(db_path)
+        assert repo.count_by_status("uploads") == {}
+        moved_path = db_path.with_name("state-moved.sqlite")
+        db_path.replace(moved_path)
+        assert moved_path.exists()
 
 
 def test_download_state_skips_downloaded_retries_failed_and_preserves_conflict(tmp_path: Path) -> None:

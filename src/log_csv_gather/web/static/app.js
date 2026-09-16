@@ -1,7 +1,11 @@
 const state = {
   activeJobId: null,
   pollingMs: 2000,
-  doctorVerificationRequired: false,
+  configurationPollingMs: 30000,
+  operationalRefreshInFlight: false,
+  configurationRefreshInFlight: false,
+  actionRequestInFlight: false,
+  doctorVerificationRequired: document.body.dataset.setupRequired === "true",
   folderTarget: null,
   currentFolder: null,
   activeConfig: null,
@@ -34,10 +38,12 @@ async function fetchJson(url, options = {}) {
 }
 
 async function startAction(action) {
+  if (state.actionRequestInFlight || state.activeJobId) return;
   if (state.doctorVerificationRequired && ["upload-once", "download-once"].includes(action)) {
     const ok = window.confirm("설정 변경 후 Doctor 검증이 아직 필요합니다. 계속 실행할까요?");
     if (!ok) return;
   }
+  state.actionRequestInFlight = true;
   setJobSummary(`${action} 요청 중...`);
   setActionTone(action, "blue");
   updateJobProgress(null);
@@ -47,28 +53,47 @@ async function startAction(action) {
     state.activeJobId = payload.job_id;
     setJobState(payload.status || "queued");
     setJobSummary(`${action} job 생성: ${payload.job_id}`);
-    await refreshAll();
   } catch (error) {
     setJobState("failed");
     setJobSummary(`실행 실패: ${error.message}`);
   } finally {
-    setButtonsDisabled(false);
+    state.actionRequestInFlight = false;
+    if (!state.activeJobId) {
+      setButtonsDisabled(false);
+    }
   }
 }
 
 async function refreshJob() {
-  if (!state.activeJobId) return;
-  const job = await fetchJson(`/api/jobs/${state.activeJobId}`);
-  setJobState(job.status);
+  let job = null;
+  if (state.activeJobId) {
+    job = await fetchJson(`/api/jobs/${state.activeJobId}`);
+  } else {
+    const payload = await fetchJson("/api/jobs/active");
+    job = payload.job || null;
+    if (!job) {
+      if (state.activeJobId) return;
+      setButtonsDisabled(state.actionRequestInFlight);
+      return;
+    }
+    state.activeJobId = job.id;
+  }
+  const doctorCompleted = job.action === "doctor" && job.status === "succeeded";
+  const displayStatus = doctorCompleted
+    ? (job.result?.ok === true ? "passed" : "health-failed")
+    : job.status;
+  setJobState(displayStatus);
   const progress = job.latest_progress || (job.progress && job.progress.length ? job.progress[job.progress.length - 1] : null);
   updateJobProgress(progress);
   const progressMessage = progress && progress.message ? progress.message : "";
-  const result = job.result ? ` result=${JSON.stringify(job.result)}` : "";
+  const result = job.result && job.action !== "doctor" ? ` result=${JSON.stringify(job.result)}` : "";
   const error = job.error ? ` error=${job.error}` : "";
-  setJobSummary(`${job.action} ${job.status}${progressMessage ? ` - ${progressMessage}` : ""}${result}${error}`);
-  if (["succeeded", "failed"].includes(job.status)) {
+  setJobSummary(`${job.action} ${displayStatus}${progressMessage ? ` - ${progressMessage}` : ""}${result}${error}`);
+  const finished = ["succeeded", "failed"].includes(job.status);
+  setButtonsDisabled(state.actionRequestInFlight || !finished);
+  if (finished) {
     state.activeJobId = null;
-    if (job.action === "doctor" && job.status === "succeeded") {
+    if (job.action === "doctor" && job.status === "succeeded" && job.result?.ok === true) {
       state.doctorVerificationRequired = false;
     }
   }
@@ -110,19 +135,46 @@ async function refreshLogTail() {
   target.textContent = lines.length ? lines.join("\n") : "[local] app.log is empty or not created yet.";
 }
 
-async function refreshAll() {
+async function refreshOperational() {
+  if (state.operationalRefreshInFlight) return;
+  state.operationalRefreshInFlight = true;
   try {
-    await Promise.all([
+    await settleRefreshes([
       refreshJob(),
       refreshFeed(),
       refreshStatus(),
-      refreshScheduler(),
-      refreshActiveConfig(),
       refreshLogTail(),
     ]);
   } catch (error) {
     setJobSummary(`새로고침 실패: ${error.message}`);
+  } finally {
+    state.operationalRefreshInFlight = false;
   }
+}
+
+async function refreshConfiguration() {
+  if (state.configurationRefreshInFlight) return;
+  state.configurationRefreshInFlight = true;
+  try {
+    await settleRefreshes([
+      refreshScheduler(),
+      refreshActiveConfig(),
+    ]);
+  } catch (error) {
+    setJobSummary(`설정 새로고침 실패: ${error.message}`);
+  } finally {
+    state.configurationRefreshInFlight = false;
+  }
+}
+
+async function refreshAll() {
+  await Promise.all([refreshOperational(), refreshConfiguration()]);
+}
+
+async function settleRefreshes(promises) {
+  const results = await Promise.allSettled(promises);
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure) throw failure.reason;
 }
 
 async function registerScheduler() {
@@ -167,7 +219,6 @@ async function runSchedulerRequest(url, body = null) {
     setJobSummary(`스케줄러 처리 실패: ${error.message}`);
   } finally {
     setSchedulerButtonsDisabled(false);
-    await refreshScheduler().catch(() => undefined);
   }
 }
 
@@ -216,7 +267,7 @@ async function resetLocalState() {
     setJobState("idle");
     updateJobProgress(null);
     setJobSummary(`로컬 상태 초기화 완료.${backupNote}`);
-    await refreshAll();
+    await refreshOperational();
   } catch (error) {
     setJobSummary(`로컬 상태 초기화 실패: ${error.message}`);
   } finally {
@@ -272,7 +323,9 @@ function markSchedulerIntervalDirty() {
 function renderActiveConfig(payload) {
   if (!payload) return;
   state.activeConfig = payload;
-  state.doctorVerificationRequired = Boolean(payload.setup_required || state.doctorVerificationRequired);
+  state.doctorVerificationRequired = Boolean(
+    payload.doctor_verification_required ?? payload.setup_required,
+  );
   setText("[data-active-role]", payload.role || "-");
   setText("[data-current-role]", payload.role || "-");
   setText("[data-context-role]", payload.role || "-");
@@ -280,8 +333,13 @@ function renderActiveConfig(payload) {
   setText("[data-config-path]", payload.config_path || "-");
   setText("[data-active-exists]", payload.active_exists ? "사용 중" : "없음");
   setText("[data-drive-root]", payload.drive_root_folder_id || "-");
+  setText(
+    "[data-source-profile]",
+    payload.role === "uploader" ? (payload.source_profile || "legacy_summary") : "-",
+  );
   setText("[data-source-root]", payload.source_root || "-");
   setText("[data-download-root]", payload.download_root || "-");
+  setText("[data-group-name]", payload.group_name || "-");
   setText("[data-machine-id]", payload.machine_id || "-");
   if (!isSetupModalOpen()) {
     fillSetupForm(payload);
@@ -329,7 +387,12 @@ function renderActionStatuses(actions) {
     const action = dot.dataset.actionStatus;
     const result = actions[action];
     setActionTone(action, result ? result.tone : "gray");
-    dot.title = result ? `${result.status}: ${result.message || ""}` : "not run";
+    const displayStatus = action === "doctor" && result?.payload?.ok === false
+      ? "health-failed"
+      : action === "doctor" && result?.payload?.ok === true
+        ? "passed"
+        : result?.status;
+    dot.title = result ? `${displayStatus}: ${result.message || ""}` : "not run";
   });
 }
 
@@ -401,6 +464,7 @@ function fillSetupForm(payload) {
   setValue("[data-setup-role]", payload.role || "uploader");
   setValue("[data-setup-pc-id]", payload.pc_id || "");
   setValue("[data-setup-drive-root]", payload.drive_root_folder_id || "");
+  setValue("[data-setup-source-profile]", payload.source_profile || "legacy_summary");
   setValue("[data-setup-machine-id]", payload.machine_id || "성능검사기_1");
   setValue("[data-setup-source-root]", payload.source_root || "E:\\");
   setValue("[data-setup-download-root]", payload.download_root || "../runtime/downloads");
@@ -446,6 +510,11 @@ function getSetupRole() {
   return select ? select.value : "uploader";
 }
 
+function getSetupSourceProfile() {
+  const select = document.querySelector("[data-setup-source-profile]");
+  return select ? select.value : "legacy_summary";
+}
+
 function collectSetupPayload() {
   const role = getSetupRole();
   const payload = {
@@ -454,6 +523,7 @@ function collectSetupPayload() {
     drive_root_folder_id: getInputValue("[data-setup-drive-root]"),
   };
   if (role === "uploader") {
+    payload.source_profile = getSetupSourceProfile();
     payload.machine_id = getInputValue("[data-setup-machine-id]") || "성능검사기_1";
     payload.source_root = getInputValue("[data-setup-source-root]");
   } else {
@@ -499,7 +569,11 @@ async function validateSelectedSetupPath() {
   const payload = await fetchJson("/api/local/validate-path", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ role, path }),
+    body: JSON.stringify({
+      role,
+      path,
+      source_profile: role === "uploader" ? getSetupSourceProfile() : undefined,
+    }),
   });
   renderPathValidation(payload);
 }
@@ -615,6 +689,13 @@ if (setupRole) {
   });
 }
 
+const setupSourceProfile = document.querySelector("[data-setup-source-profile]");
+if (setupSourceProfile) {
+  setupSourceProfile.addEventListener("change", () => {
+    validateSelectedSetupPath().catch(() => undefined);
+  });
+}
+
 document.querySelectorAll("[data-setup-source-root], [data-setup-download-root]").forEach((input) => {
   input.addEventListener("change", () => validateSelectedSetupPath().catch(() => undefined));
 });
@@ -678,7 +759,8 @@ updateSetupRoleFields();
 updateCurrentTime();
 setInterval(updateCurrentTime, 1000);
 refreshAll();
-setInterval(refreshAll, state.pollingMs);
+setInterval(refreshOperational, state.pollingMs);
+setInterval(refreshConfiguration, state.configurationPollingMs);
 
 if (document.body.dataset.setupRequired === "true") {
   window.setTimeout(openSetupModal, 300);

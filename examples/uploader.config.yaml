@@ -1,5 +1,8 @@
 role: uploader
 pc_id: field-pc-01
+# legacy_summary (기존 Array_MIC), current_mes_daily, ranc_daily 중 하나입니다.
+# 전용 PC 예시는 User_Guide.txt와 docs/production-runbook.md를 참고하십시오.
+source_profile: legacy_summary
 group_name: Array_MIC
 machine_id: 성능검사기_1
 drive_root_folder_id: replace-with-google-drive-folder-id

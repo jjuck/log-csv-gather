@@ -19,9 +19,18 @@ scheduler:
   task_name:
 include_groups:
   - Array_MIC
+  - Current_Mes
+  - ANCR_Sensor
 include_log_types:
   - PAS
   - "3203"
   - "3903"
   - LITE
   - SMIC
+  - Digital
+  - Analog
+  - ANCRMIC
+  - ANCRSensor
+  - X
+  - Y
+  - Z

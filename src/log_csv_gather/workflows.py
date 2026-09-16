@@ -4,14 +4,19 @@ import logging
 import os
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from log_csv_gather.config import AppConfig, DEFAULT_LOG_TYPE_MAPPINGS
+from log_csv_gather.config import AppConfig
 from log_csv_gather.drive import DriveAdapter, DriveFile
 from log_csv_gather.hash_utils import md5_file
-from log_csv_gather.scanner import scan_upload_candidates
+from log_csv_gather.scanner import (
+    DAILY_SOURCE_UTC_OFFSET,
+    UploadScanReport,
+    expected_source_folders,
+    scan_upload_report,
+)
 from log_csv_gather.state import DownloadRecord, StateRepository, UploadRecord
 
 logger = logging.getLogger(__name__)
@@ -36,6 +41,11 @@ class RunSummary:
     skipped_count: int = 0
     failed_count: int = 0
     conflict_count: int = 0
+    current_day_deferred_count: int = 0
+    unstable_deferred_count: int = 0
+    invalid_name_count: int = 0
+    invalid_content_count: int = 0
+    legacy_ignored_count: int = 0
     last_error: str | None = None
 
     def as_status(self, config: AppConfig, role: str, now: datetime) -> dict[str, Any]:
@@ -49,8 +59,15 @@ class RunSummary:
             "skipped_count": self.skipped_count,
             "failed_count": self.failed_count,
             "conflict_count": self.conflict_count,
+            "current_day_deferred_count": self.current_day_deferred_count,
+            "unstable_deferred_count": self.unstable_deferred_count,
+            "invalid_name_count": self.invalid_name_count,
+            "invalid_content_count": self.invalid_content_count,
+            "legacy_ignored_count": self.legacy_ignored_count,
             "last_error": self.last_error,
         }
+        if role == "uploader":
+            data["source_profile"] = config.source_profile
         if config.group_name:
             data["group_name"] = config.group_name
         if config.machine_id:
@@ -119,6 +136,8 @@ class DoctorResult:
             "checks": self.checks,
             "last_error": self.last_error,
         }
+        if config.role == "uploader":
+            data["source_profile"] = config.source_profile
         if self.details:
             data["details"] = self.details
         return data
@@ -155,19 +174,40 @@ def run_upload(
     now = now or datetime.now(timezone.utc)
     summary = RunSummary()
     try:
-        candidates = scan_upload_candidates(config, now=now)
+        scan_report = scan_upload_report(config, now=now)
     except Exception as exc:
         error = str(exc)
         logger.exception("upload scan failed")
         summary = summary.add_failure(error)
         _safe_upsert_json(drive, f"status/uploaders/{config.pc_id}.json", summary.as_status(config, "uploader", now))
         return summary
+    summary = _summary_with_scan_report(summary, scan_report)
+    if config.source_profile != "legacy_summary":
+        _emit_upload_scan_report("upload scan", scan_report, summary, progress_callback)
+    candidates = scan_report.candidates
     total = len(candidates)
     progress_every = config.progress_every if progress_every is None else progress_every
     retry_items: list[_UploadRetryItem] = []
     logger.info("upload scan found %s candidate(s)", total)
     for index, candidate in enumerate(candidates, start=1):
-        content_hash = md5_file(candidate.source_path)
+        if not repo.should_hash_upload(candidate.drive_path, candidate.source_size, candidate.source_mtime):
+            summary = summary.add_skip()
+            logger.info("upload skipped unchanged metadata %s", candidate.drive_path)
+            _emit_progress("upload", index, total, summary, progress_callback, progress_every)
+            continue
+        try:
+            content_hash = md5_file(candidate.source_path)
+        except OSError as exc:
+            error = f"failed to read source file {candidate.source_path}: {_exception_summary(exc)}"
+            summary = summary.add_failure(error)
+            logger.warning(error)
+            _emit_progress("upload", index, total, summary, progress_callback, progress_every)
+            continue
+        if not _candidate_source_is_unchanged(candidate):
+            summary = summary.add_skip()
+            logger.warning("upload deferred because source changed during scan %s", candidate.source_path)
+            _emit_progress("upload", index, total, summary, progress_callback, progress_every)
+            continue
         if not repo.should_process_upload(candidate.drive_path, candidate.source_size, content_hash):
             summary = summary.add_skip()
             logger.info("upload skipped %s", candidate.drive_path)
@@ -224,12 +264,33 @@ def run_upload_dry_run(
 ) -> RunSummary:
     now = now or datetime.now(timezone.utc)
     summary = RunSummary()
-    candidates = scan_upload_candidates(config, now=now)
+    scan_report = scan_upload_report(config, now=now)
+    summary = _summary_with_scan_report(summary, scan_report)
+    if config.source_profile != "legacy_summary":
+        _emit_upload_scan_report("upload dry-run scan", scan_report, summary, progress_callback)
+    candidates = scan_report.candidates
     total = len(candidates)
     progress_every = config.progress_every if progress_every is None else progress_every
     logger.info("upload dry-run scan found %s candidate(s)", total)
     for index, candidate in enumerate(candidates, start=1):
-        content_hash = md5_file(candidate.source_path)
+        if not repo.should_hash_upload(candidate.drive_path, candidate.source_size, candidate.source_mtime):
+            summary = summary.add_skip()
+            logger.info("upload dry-run skipped unchanged metadata %s", candidate.drive_path)
+            _emit_progress("upload dry-run", index, total, summary, progress_callback, progress_every)
+            continue
+        try:
+            content_hash = md5_file(candidate.source_path)
+        except OSError as exc:
+            error = f"failed to read source file {candidate.source_path}: {_exception_summary(exc)}"
+            summary = summary.add_failure(error)
+            logger.warning(error)
+            _emit_progress("upload dry-run", index, total, summary, progress_callback, progress_every)
+            continue
+        if not _candidate_source_is_unchanged(candidate):
+            summary = summary.add_skip()
+            logger.warning("upload dry-run deferred because source changed during scan %s", candidate.source_path)
+            _emit_progress("upload dry-run", index, total, summary, progress_callback, progress_every)
+            continue
         if repo.should_process_upload(candidate.drive_path, candidate.source_size, content_hash):
             summary = _copy_summary(summary, processed_count=summary.processed_count + 1)
             logger.info("upload dry-run would process %s", candidate.drive_path)
@@ -376,7 +437,12 @@ def run_download_dry_run(
     return summary
 
 
-def run_doctor(config: AppConfig, drive: DriveAdapter, now: datetime | None = None) -> DoctorResult:
+def run_doctor(
+    config: AppConfig,
+    drive: DriveAdapter,
+    now: datetime | None = None,
+    local_timezone_offset: timedelta | None = None,
+) -> DoctorResult:
     now = now or datetime.now(timezone.utc)
     checks: dict[str, str] = {"config": "ok", "auth": "ok"}
     details: dict[str, Any] = {}
@@ -385,12 +451,14 @@ def run_doctor(config: AppConfig, drive: DriveAdapter, now: datetime | None = No
     except Exception as exc:
         return DoctorResult({"config": "failed"}, str(exc))
 
-    local_checks, local_details = _doctor_local_checks(config)
+    if local_timezone_offset is None:
+        local_timezone_offset = datetime.now().astimezone().utcoffset()
+    local_checks, local_details = _doctor_local_checks(config, now, local_timezone_offset)
     checks.update(local_checks)
     details.update(local_details)
 
     try:
-        drive.list_files("")
+        drive.probe_root_folder()
         checks["drive_root"] = "ok"
     except Exception as exc:
         error = str(exc)
@@ -425,19 +493,40 @@ def parse_drive_log_path(drive_path: str) -> dict[str, str] | None:
     }
 
 
-def _doctor_local_checks(config: AppConfig) -> tuple[dict[str, str], dict[str, Any]]:
+def _doctor_local_checks(
+    config: AppConfig,
+    now: datetime,
+    local_timezone_offset: timedelta | None,
+) -> tuple[dict[str, str], dict[str, Any]]:
     if config.role == "uploader":
-        return _doctor_uploader_local_checks(config)
+        return _doctor_uploader_local_checks(config, now, local_timezone_offset)
     if config.role == "downloader":
         return _doctor_downloader_local_checks(config)
     return {}, {}
 
 
-def _doctor_uploader_local_checks(config: AppConfig) -> tuple[dict[str, str], dict[str, Any]]:
+def _doctor_uploader_local_checks(
+    config: AppConfig,
+    now: datetime,
+    local_timezone_offset: timedelta | None,
+) -> tuple[dict[str, str], dict[str, Any]]:
     checks: dict[str, str] = {}
     details: dict[str, Any] = {}
+    if config.source_profile != "legacy_summary":
+        expected_offset = DAILY_SOURCE_UTC_OFFSET
+        timezone_ok = local_timezone_offset == expected_offset
+        checks["source_timezone"] = "ok" if timezone_ok else "failed"
+        details["source_timezone"] = {
+            "expected_utc_offset": "+07:00",
+            "actual_utc_offset": _format_utc_offset(local_timezone_offset),
+            "message": (
+                "Windows time zone matches Vietnam time"
+                if timezone_ok
+                else "Set the uploader PC Windows time zone to Vietnam time (ICT, UTC+07:00)"
+            ),
+        }
     source_root = config.source_root
-    expected = list((config.log_type_mappings or DEFAULT_LOG_TYPE_MAPPINGS).keys())
+    expected = expected_source_folders(config)
     if source_root is None or not source_root.is_dir():
         checks["source_root"] = "failed"
         checks["source_folders"] = "failed"
@@ -452,14 +541,44 @@ def _doctor_uploader_local_checks(config: AppConfig) -> tuple[dict[str, str], di
     found = [name for name in expected if (source_root / name).is_dir()]
     missing = [name for name in expected if name not in found]
     checks["source_root"] = "ok"
-    checks["source_folders"] = "ok" if len(found) == len(expected) else "warning" if found else "failed"
+    if len(found) == len(expected):
+        checks["source_folders"] = "ok"
+    elif config.source_profile == "legacy_summary" and not found:
+        checks["source_folders"] = "failed"
+    else:
+        checks["source_folders"] = "warning"
     details["source_folders"] = {
+        "source_profile": config.source_profile,
         "expected": expected,
         "found": found,
         "missing": missing,
         "found_count": len(found),
     }
+    scan_report = scan_upload_report(config, now=now)
+    matching_count = len(scan_report.candidates) + scan_report.current_day + scan_report.unstable
+    checks["source_files"] = (
+        "warning"
+        if scan_report.invalid_name or scan_report.invalid_content or matching_count == 0
+        else "ok"
+    )
+    details["source_scan"] = {
+        "ready": len(scan_report.candidates),
+        "current_day_deferred": scan_report.current_day,
+        "unstable_deferred": scan_report.unstable,
+        "invalid_name": scan_report.invalid_name,
+        "invalid_content": scan_report.invalid_content,
+        "legacy_ignored": scan_report.legacy_ignored,
+    }
     return checks, details
+
+
+def _format_utc_offset(offset: timedelta | None) -> str | None:
+    if offset is None:
+        return None
+    total_minutes = int(offset.total_seconds() / 60)
+    sign = "+" if total_minutes >= 0 else "-"
+    hours, minutes = divmod(abs(total_minutes), 60)
+    return f"{sign}{hours:02d}:{minutes:02d}"
 
 
 def _doctor_downloader_local_checks(config: AppConfig) -> tuple[dict[str, str], dict[str, Any]]:
@@ -515,6 +634,14 @@ def _same_drive_content(drive_file: DriveFile, source_size: int, content_hash: s
     return drive_file.size == source_size and drive_file.md5_checksum == content_hash
 
 
+def _candidate_source_is_unchanged(candidate: Any) -> bool:
+    try:
+        stat = candidate.source_path.stat()
+    except OSError:
+        return False
+    return stat.st_size == candidate.source_size and stat.st_mtime == candidate.source_mtime
+
+
 def _retry_upload_item(
     config: AppConfig,
     drive: DriveAdapter,
@@ -525,6 +652,11 @@ def _retry_upload_item(
 ) -> RunSummary:
     candidate = item.candidate
     try:
+        if not _candidate_source_is_unchanged(candidate):
+            error = f"source changed before upload retry: {candidate.source_path}"
+            repo.upsert_upload(_upload_record(candidate, None, item.content_hash, "failed", now, error))
+            logger.warning(error)
+            return summary.keep_retry_failure(error)
         existing = drive.find_file(candidate.drive_path)
         if existing:
             if _same_drive_content(existing, candidate.source_size, item.content_hash):
@@ -706,6 +838,35 @@ def _emit_retry_wait(
     )
 
 
+def _emit_upload_scan_report(
+    phase: str,
+    report: UploadScanReport,
+    summary: RunSummary,
+    progress_callback: ProgressCallback | None,
+) -> None:
+    if progress_callback is None:
+        return
+    ready = len(report.candidates)
+    progress_callback(
+        {
+            "phase": phase,
+            "current": 0,
+            "total": ready,
+            "success": summary.success_count,
+            "skipped": summary.skipped_count,
+            "failed": summary.failed_count,
+            "conflict": summary.conflict_count,
+            "message": (
+                f"{phase}: ready={ready} current-day-deferred={report.current_day} "
+                f"unstable-deferred={report.unstable} invalid-name={report.invalid_name} "
+                f"invalid-content={report.invalid_content} "
+                f"legacy-ignored={report.legacy_ignored}"
+            ),
+            "feed": True,
+        }
+    )
+
+
 def _log_retryable_transfer_failure(operation: str, path: str | Path, exc: Exception) -> None:
     logger.warning(
         "%s failed for %s; queued for retry: %s",
@@ -781,7 +942,23 @@ def _copy_summary(summary: RunSummary, **changes: Any) -> RunSummary:
         "skipped_count": summary.skipped_count,
         "failed_count": summary.failed_count,
         "conflict_count": summary.conflict_count,
+        "current_day_deferred_count": summary.current_day_deferred_count,
+        "unstable_deferred_count": summary.unstable_deferred_count,
+        "invalid_name_count": summary.invalid_name_count,
+        "invalid_content_count": summary.invalid_content_count,
+        "legacy_ignored_count": summary.legacy_ignored_count,
         "last_error": summary.last_error,
     }
     values.update(changes)
     return RunSummary(**values)
+
+
+def _summary_with_scan_report(summary: RunSummary, report: UploadScanReport) -> RunSummary:
+    return _copy_summary(
+        summary,
+        current_day_deferred_count=report.current_day,
+        unstable_deferred_count=report.unstable,
+        invalid_name_count=report.invalid_name,
+        invalid_content_count=report.invalid_content,
+        legacy_ignored_count=report.legacy_ignored,
+    )

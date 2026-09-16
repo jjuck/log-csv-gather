@@ -3,6 +3,7 @@ from pathlib import Path
 from log_csv_gather.cli import build_parser
 from log_csv_gather.cli import progress_line
 from log_csv_gather.cli import main
+from log_csv_gather.operation_lock import OperationLockUnavailable
 from log_csv_gather.state import StateRepository, UploadRecord
 
 
@@ -41,6 +42,38 @@ def test_progress_line_formats_structured_progress_for_console() -> None:
     )
 
     assert line == "upload: 1/2 processed, success=1 skipped=0 failed=0 conflict=0"
+
+
+def test_mutating_command_returns_busy_when_another_process_holds_lock(tmp_path: Path, monkeypatch, capsys) -> None:
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    config_file = tmp_path / "uploader.yaml"
+    config_file.write_text(
+        f"""
+role: uploader
+pc_id: field-pc-01
+drive_root_folder_id: drive-root-id
+source_root: "{source_root.as_posix()}"
+state_dir: "{(tmp_path / "state").as_posix()}"
+group_name: Array_MIC
+machine_id: machine-1
+""",
+        encoding="utf-8",
+    )
+
+    def reject_lock(lock) -> None:
+        raise OperationLockUnavailable(lock.path)
+
+    def unexpected_load(path):
+        raise AssertionError("config was read before acquiring the operation lock")
+
+    monkeypatch.setattr("log_csv_gather.cli.OperationFileLock.acquire", reject_lock)
+    monkeypatch.setattr("log_csv_gather.cli.load_config", unexpected_load)
+
+    exit_code = main(["upload", "--config", str(config_file), "--dry-run"])
+
+    assert exit_code == 3
+    assert "busy: another log-csv-gather operation is already running" in capsys.readouterr().err
 
 
 def test_status_command_prints_local_state_counts(tmp_path: Path, capsys) -> None:

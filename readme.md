@@ -16,7 +16,13 @@
 
 ## 처리 대상
 
-업로더는 설정된 로그 루트 폴더 아래에서 등록된 원본 폴더만 스캔합니다.
+업로더는 PC별 `source_profile`에 맞는 로그 루트만 스캔합니다.
+
+- `legacy_summary`: 기존 Array_MIC 성능검사기
+- `current_mes_daily`: Current MES 일일 결과
+- `ranc_daily`: RANC Auto Inspector 일일 결과
+
+기존 성능검사기 프로필은 다음 원본 폴더를 처리합니다.
 
 | 원본 폴더 | Drive 로그 타입 |
 | --- | --- |
@@ -42,6 +48,11 @@ logs/Array_MIC/{log_type}/{machine_id}/{YYMMDD}/{YYMMDD}_{log_type}.csv
 ```text
 logs/Array_MIC/PAS/성능검사기_1/260401/260401_PAS.csv
 ```
+
+Current MES와 RANC 프로필은 각각 `YYMMDD_Current_<type>.csv`,
+`YYMMDD_RANC_<group>.csv`를 읽습니다. 두 프로필은 베트남 시간(ICT, UTC+07:00) 기준 당일 파일을
+보류하고 전일 이전의 안정화된 확정본만 업로드합니다. 자세한 경로와
+관리 PC 필터는 [운영 런북](docs/production-runbook.md)을 참고하십시오.
 
 ## 빠른 실행
 

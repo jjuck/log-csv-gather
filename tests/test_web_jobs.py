@@ -57,7 +57,26 @@ def test_job_manager_normalizes_string_progress_without_adding_feed_noise() -> N
     ]
 
 
-def test_job_manager_rejects_duplicate_running_action() -> None:
+def test_job_manager_distinguishes_failed_doctor_health_result_in_feed() -> None:
+    manager = JobManager()
+
+    job = manager.start(
+        "doctor",
+        lambda progress: {
+            "ok": False,
+            "checks": {"source_timezone": "failed"},
+            "line": "doctor: source_timezone=failed",
+        },
+    )
+    finished = manager.wait(job.id, timeout=2)
+
+    assert finished.status == "succeeded"
+    assert finished.error is None
+    assert finished.result["ok"] is False
+    assert manager.feed(limit=1)[0]["message"] == "completed doctor: health checks failed"
+
+
+def test_job_manager_rejects_any_overlapping_action_and_exposes_active_job() -> None:
     manager = JobManager()
     release = threading.Event()
 
@@ -71,9 +90,51 @@ def test_job_manager_rejects_duplicate_running_action() -> None:
     while manager.get(first.id).status != "running" and time.time() < deadline:
         time.sleep(0.01)
 
+    assert manager.active_job() is first
+
     with pytest.raises(JobAlreadyRunning) as exc:
-        manager.start("upload-once", lambda progress: {"summary": "second"})
+        manager.start("doctor", lambda progress: {"summary": "second"})
 
     release.set()
     manager.wait(first.id, timeout=2)
     assert exc.value.existing_job_id == first.id
+    assert exc.value.existing_action == "upload-once"
+    assert manager.active_job() is None
+
+
+def test_job_manager_snapshots_are_copied_while_holding_the_lock() -> None:
+    manager = JobManager()
+    release = threading.Event()
+
+    def slow_action(progress):
+        progress({"phase": "waiting", "message": "waiting"})
+        release.wait(timeout=2)
+        return {"summary": "done"}
+
+    job = manager.start("doctor", slow_action)
+    deadline = time.time() + 2
+    snapshot = None
+    while snapshot is None and time.time() < deadline:
+        snapshot = manager.active_job_snapshot()
+        time.sleep(0.01)
+
+    assert snapshot is not None
+    snapshot["progress"].append({"phase": "mutated outside manager"})
+    assert manager.get_snapshot(job.id)["progress"] != snapshot["progress"]
+
+    release.set()
+    manager.wait(job.id, timeout=2)
+
+
+def test_job_manager_runs_finalizer_after_completion_callback_on_failure() -> None:
+    events: list[str] = []
+    manager = JobManager(completion_callback=lambda job: events.append(f"completed:{job.status}"))
+
+    def failed_action(progress):
+        raise RuntimeError("boom")
+
+    job = manager.start("doctor", failed_action, finalizer=lambda: events.append("finalized"))
+    finished = manager.wait(job.id, timeout=2)
+
+    assert finished.status == "failed"
+    assert events == ["completed:failed", "finalized"]

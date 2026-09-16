@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-from log_csv_gather.config import AppConfig, ConfigError, load_config
+from log_csv_gather.config import AppConfig, ConfigError, SOURCE_PROFILE_GROUP_NAMES, load_config
 
 ACTIVE_ROLES = {"uploader", "downloader"}
 UNSAFE_PATH_CHARS = set('/\\:*?"<>|')
@@ -60,6 +60,8 @@ class ActiveConfigManager:
             "pc_id": config.pc_id,
             "drive_root_folder_id": config.drive_root_folder_id,
             "machine_id": config.machine_id,
+            "source_profile": config.source_profile if config.role == "uploader" else None,
+            "group_name": config.group_name,
             "source_root": str(config.source_root) if config.source_root else None,
             "download_root": str(config.download_root) if config.download_root else None,
             "config_path": str(current_path),
@@ -109,8 +111,19 @@ class ActiveConfigManager:
         raw["drive_root_folder_id"] = drive_root_folder_id
 
         if role == "uploader":
-            raw["group_name"] = str(raw.get("group_name") or "Array_MIC")
-            raw["machine_id"] = _sanitize_segment(values.get("machine_id") or "성능검사기_1", "machine_id")
+            source_profile = str(
+                values.get("source_profile") or raw.get("source_profile") or "legacy_summary"
+            ).strip()
+            if source_profile not in SOURCE_PROFILE_GROUP_NAMES:
+                raise ActiveConfigError(
+                    f"source_profile must be one of {sorted(SOURCE_PROFILE_GROUP_NAMES)}"
+                )
+            raw["source_profile"] = source_profile
+            raw["group_name"] = SOURCE_PROFILE_GROUP_NAMES[source_profile]
+            raw["machine_id"] = _sanitize_segment(
+                values.get("machine_id") or raw.get("machine_id") or "성능검사기_1",
+                "machine_id",
+            )
             raw["source_root"] = _required_text(values.get("source_root"), "source_root")
             raw.pop("download_root", None)
         else:
@@ -118,6 +131,7 @@ class ActiveConfigManager:
             raw.pop("source_root", None)
             raw.pop("machine_id", None)
             raw.pop("group_name", None)
+            raw.pop("source_profile", None)
 
         self.active_path.parent.mkdir(parents=True, exist_ok=True)
         temp_path = self.active_path.with_name(f"{self.active_path.name}.tmp")

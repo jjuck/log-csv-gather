@@ -76,6 +76,8 @@ or, for a downloader:
 
 The task runs under the current Windows user. If the PC policy blocks task creation, use a Windows account allowed to create scheduled tasks or register the task manually.
 
+Web actions and CLI/scheduled actions share a machine-local operation lock for the same config directory. If a manual run overlaps a scheduled run, the later request exits with a `busy` message instead of starting a second transfer. Wait for the active run to finish; the next scheduler interval or a later manual Once can retry.
+
 ## Manual Uploader Command
 
 For source-checkout development or manual diagnosis:
@@ -144,5 +146,7 @@ status/uploaders/{pc_id}.json
 status/downloaders/{pc_id}.json
 status/doctor/{pc_id}.json
 ```
+
+Every active PC or portable installation must have a unique `pc_id`. If legacy status-file duplicates exist, the adapter logs a warning, marks one verified active file as the stable canonical target, and reuses it on later runs. Stale duplicates should be moved to Drive trash after their IDs and timestamps are verified. Duplicate folders are treated as an error and must be inspected instead of selecting one branch silently.
 
 If the status JSON update fails, upload/download results are still preserved locally in SQLite and the warning is written to the app log.

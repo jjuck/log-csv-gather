@@ -16,6 +16,12 @@ DEFAULT_LOG_TYPE_MAPPINGS = {
 }
 
 VALID_ROLES = {"uploader", "downloader"}
+SOURCE_PROFILE_GROUP_NAMES = {
+    "legacy_summary": "Array_MIC",
+    "current_mes_daily": "Current_Mes",
+    "ranc_daily": "ANCR_Sensor",
+}
+VALID_SOURCE_PROFILES = set(SOURCE_PROFILE_GROUP_NAMES)
 
 
 class ConfigError(ValueError):
@@ -55,6 +61,7 @@ class AppConfig:
     pc_id: str
     drive_root_folder_id: str
     state_dir: Path
+    source_profile: str = "legacy_summary"
     source_root: Path | None = None
     download_root: Path | None = None
     group_name: str | None = None
@@ -77,6 +84,8 @@ class AppConfig:
     def validate(self) -> None:
         if self.role not in VALID_ROLES:
             raise ConfigError(f"role must be one of {sorted(VALID_ROLES)}")
+        if self.source_profile not in VALID_SOURCE_PROFILES:
+            raise ConfigError(f"source_profile must be one of {sorted(VALID_SOURCE_PROFILES)}")
         if not self.pc_id:
             raise ConfigError("pc_id is required")
         if not self.drive_root_folder_id:
@@ -96,7 +105,12 @@ class AppConfig:
                 raise ConfigError("group_name is required for uploader")
             if not self.machine_id:
                 raise ConfigError("machine_id is required for uploader")
-            if not self.log_type_mappings:
+            expected_group = SOURCE_PROFILE_GROUP_NAMES[self.source_profile]
+            if self.source_profile != "legacy_summary" and self.group_name != expected_group:
+                raise ConfigError(
+                    f"group_name must be {expected_group!r} for source_profile {self.source_profile!r}"
+                )
+            if self.source_profile == "legacy_summary" and not self.log_type_mappings:
                 raise ConfigError("log_type_mappings must not be empty for uploader")
         if self.role == "downloader" and not self.download_root:
             raise ConfigError("download_root is required for downloader")
@@ -158,6 +172,7 @@ def _build_config(raw: dict[str, Any], config_path: Path) -> AppConfig:
         pc_id=_required_str(raw, "pc_id"),
         drive_root_folder_id=_required_str(raw, "drive_root_folder_id"),
         state_dir=_path(raw.get("state_dir"), "state_dir", base_dir),
+        source_profile=str(raw.get("source_profile", "legacy_summary")),
         source_root=_optional_path(raw.get("source_root"), base_dir),
         download_root=_optional_path(raw.get("download_root"), base_dir),
         group_name=_optional_str(raw.get("group_name")),

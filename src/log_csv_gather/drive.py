@@ -2,9 +2,17 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
+
+
+logger = logging.getLogger(__name__)
+
+
+class DriveDuplicateError(RuntimeError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -18,6 +26,9 @@ class DriveFile:
 
 
 class DriveAdapter(Protocol):
+    def probe_root_folder(self) -> None:
+        ...
+
     def find_file(self, drive_path: str) -> DriveFile | None:
         ...
 
@@ -36,6 +47,7 @@ class DriveAdapter(Protocol):
 
 class GoogleDriveAdapter:
     FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
+    LOGICAL_PATH_PROPERTY = "logCsvGatherPath"
 
     def __init__(self, service: Any, root_folder_id: str, num_retries: int = 3) -> None:
         self.service = service
@@ -48,11 +60,24 @@ class GoogleDriveAdapter:
         service = build_drive_service(config)
         return cls(service, config.drive_root_folder_id, num_retries=config.drive_num_retries)
 
+    def probe_root_folder(self) -> None:
+        metadata = self._execute(
+            self.service.files().get(
+                fileId=self.root_folder_id,
+                fields="id,mimeType,trashed",
+                supportsAllDrives=True,
+            )
+        )
+        if metadata.get("mimeType") != self.FOLDER_MIME_TYPE:
+            raise ValueError(f"Drive root is not a folder: {self.root_folder_id}")
+        if metadata.get("trashed") is True:
+            raise ValueError(f"Drive root folder is trashed: {self.root_folder_id}")
+
     def find_file(self, drive_path: str) -> DriveFile | None:
         parent_id, name = self._resolve_parent(drive_path, create=False)
         if parent_id is None:
             return None
-        item = self._find_child(parent_id, name, folder=False)
+        item = self._find_child(parent_id, name, folder=False, logical_path=drive_path)
         if item is None:
             return None
         return self._to_drive_file(item, drive_path)
@@ -65,9 +90,14 @@ class GoogleDriveAdapter:
         body = {"name": name, "parents": [parent_id]}
         item = (
             self.service.files()
-            .create(body=body, media_body=media, fields="id,name,size,md5Checksum,modifiedTime")
+            .create(
+                body=body,
+                media_body=media,
+                fields="id,name,size,md5Checksum,modifiedTime",
+                supportsAllDrives=True,
+            )
         )
-        item = self._execute(item)
+        item = self._execute_create(item)
         return self._to_drive_file(item, drive_path)
 
     def list_files(self, prefix: str = "logs/") -> list[DriveFile]:
@@ -111,22 +141,99 @@ class GoogleDriveAdapter:
 
         parent_id, name = self._resolve_parent(drive_path, create=True)
         payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
-        media = MediaIoBaseUpload(io.BytesIO(payload), mimetype="application/json", resumable=True)
-        existing = self._find_child(parent_id, name, folder=False)
-        body = {"name": name}
+
+        def media_upload() -> Any:
+            return MediaIoBaseUpload(io.BytesIO(payload), mimetype="application/json", resumable=True)
+
+        existing_candidates = self._find_children(parent_id, name, folder=False)
+        self._warn_about_duplicates(
+            parent_id,
+            name,
+            folder=False,
+            files=existing_candidates,
+        )
+        existing = (
+            self._select_canonical_child(
+                existing_candidates,
+                folder=False,
+                logical_path=drive_path,
+            )
+            if existing_candidates
+            else None
+        )
+        body = {
+            "name": name,
+            "appProperties": {self.LOGICAL_PATH_PROPERTY: drive_path},
+        }
         if existing:
             item = (
                 self.service.files()
-                .update(fileId=existing["id"], body=body, media_body=media, fields="id,name,size,md5Checksum,modifiedTime")
+                .update(
+                    fileId=existing["id"],
+                    body=body,
+                    media_body=media_upload(),
+                    fields="id,name,size,md5Checksum,modifiedTime,createdTime",
+                    supportsAllDrives=True,
+                )
             )
             item = self._execute(item)
+            self._trash_managed_duplicates(
+                logical_path=drive_path,
+                canonical_id=existing["id"],
+                candidates=existing_candidates,
+            )
         else:
             body["parents"] = [parent_id]
             item = (
                 self.service.files()
-                .create(body=body, media_body=media, fields="id,name,size,md5Checksum,modifiedTime")
+                .create(
+                    body=body,
+                    media_body=media_upload(),
+                    fields="id,name,size,md5Checksum,modifiedTime,createdTime",
+                    supportsAllDrives=True,
+                )
             )
-            item = self._execute(item)
+            item = self._execute_create(item)
+            created_id = item["id"]
+            candidates_by_id = {
+                candidate["id"]: candidate
+                for candidate in self._find_children(parent_id, name, folder=False)
+            }
+            created_candidate = candidates_by_id.get(created_id, item)
+            candidates_by_id[created_id] = {
+                **created_candidate,
+                "appProperties": {
+                    **created_candidate.get("appProperties", {}),
+                    self.LOGICAL_PATH_PROPERTY: drive_path,
+                },
+            }
+            candidates = list(candidates_by_id.values())
+            self._warn_about_duplicates(parent_id, name, folder=False, files=candidates)
+            canonical = self._select_oldest_child(candidates)
+            if canonical["id"] != created_id:
+                logger.warning(
+                    "Drive JSON create raced at %s; updating canonical file %s instead of %s",
+                    drive_path,
+                    canonical["id"],
+                    created_id,
+                )
+                item = self._execute(
+                    self.service.files().update(
+                        fileId=canonical["id"],
+                        body={
+                            "name": name,
+                            "appProperties": {self.LOGICAL_PATH_PROPERTY: drive_path},
+                        },
+                        media_body=media_upload(),
+                        fields="id,name,size,md5Checksum,modifiedTime,createdTime",
+                        supportsAllDrives=True,
+                    )
+                )
+            self._trash_managed_duplicates(
+                logical_path=drive_path,
+                canonical_id=canonical["id"],
+                candidates=candidates,
+            )
         return self._to_drive_file(item, drive_path)
 
     def _resolve_parent(self, drive_path: str, create: bool) -> tuple[str | None, str]:
@@ -150,25 +257,184 @@ class GoogleDriveAdapter:
                 if not create:
                     return None
                 body = {"name": part, "mimeType": self.FOLDER_MIME_TYPE, "parents": [current]}
-                child = self._execute(self.service.files().create(body=body, fields="id,name"))
+                child = self._execute_create(
+                    self.service.files().create(
+                        body=body,
+                        fields="id,name,mimeType,createdTime,modifiedTime",
+                        supportsAllDrives=True,
+                    )
+                )
+                canonical = self._find_child(current, part, folder=True)
+                if canonical is not None and canonical["id"] != child["id"]:
+                    raise DriveDuplicateError(
+                        "Drive folder create raced under "
+                        f"{current} for {part}: created {child['id']}, "
+                        f"canonical {canonical['id']}"
+                    )
             current = child["id"]
             self._folder_cache[(parent_id, part)] = current
         return current
 
-    def _find_child(self, parent_id: str, name: str, folder: bool) -> dict[str, Any] | None:
-        escaped = name.replace("'", "\\'")
+    def _find_child(
+        self,
+        parent_id: str,
+        name: str,
+        folder: bool,
+        logical_path: str | None = None,
+    ) -> dict[str, Any] | None:
+        files = self._find_children(parent_id, name, folder=folder)
+        if not files:
+            return None
+        self._warn_about_duplicates(parent_id, name, folder=folder, files=files)
+        if folder and len(files) > 1:
+            ids = ",".join(sorted(str(item["id"]) for item in files))
+            raise DriveDuplicateError(
+                f"duplicate Drive folders under {parent_id} named {name}: {ids}"
+            )
+        return self._select_canonical_child(
+            files,
+            folder=folder,
+            logical_path=logical_path,
+        )
+
+    def _find_children(
+        self,
+        parent_id: str,
+        name: str,
+        folder: bool,
+    ) -> list[dict[str, Any]]:
+        escaped = name.replace("\\", "\\\\").replace("'", "\\'")
         query = f"name = '{escaped}' and '{parent_id}' in parents and trashed = false"
         if folder:
             query += f" and mimeType = '{self.FOLDER_MIME_TYPE}'"
         else:
             query += f" and mimeType != '{self.FOLDER_MIME_TYPE}'"
-        response = (
-            self.service.files()
-            .list(q=query, spaces="drive", fields="files(id,name,size,md5Checksum,modifiedTime,mimeType)", pageSize=10)
+        files: list[dict[str, Any]] = []
+        page_token = None
+        while True:
+            response = self._execute(
+                self.service.files().list(
+                    q=query,
+                    spaces="drive",
+                    fields=(
+                        "nextPageToken,"
+                        "files(id,name,size,md5Checksum,modifiedTime,createdTime,mimeType,"
+                        "appProperties)"
+                    ),
+                    pageSize=1000,
+                    pageToken=page_token,
+                    supportsAllDrives=True,
+                    includeItemsFromAllDrives=True,
+                )
+            )
+            files.extend(response.get("files", []))
+            page_token = response.get("nextPageToken")
+            if not page_token:
+                break
+        if not files:
+            return []
+        return files
+
+    @staticmethod
+    def _warn_about_duplicates(
+        parent_id: str,
+        name: str,
+        folder: bool,
+        files: list[dict[str, Any]],
+    ) -> None:
+        if len(files) > 1:
+            logger.warning(
+                "Duplicate Drive %s entries under %s named %s: ids=%s",
+                "folder" if folder else "file",
+                parent_id,
+                name,
+                ",".join(sorted(str(item["id"]) for item in files)),
+            )
+
+    def _select_canonical_child(
+        self,
+        files: list[dict[str, Any]],
+        folder: bool,
+        logical_path: str | None = None,
+    ) -> dict[str, Any]:
+        if folder:
+            return min(
+                files,
+                key=lambda item: (
+                    item.get("createdTime") or item.get("modifiedTime") or "",
+                    str(item["id"]),
+                ),
+            )
+        if logical_path is not None:
+            managed = [
+                item
+                for item in files
+                if item.get("appProperties", {}).get(self.LOGICAL_PATH_PROPERTY)
+                == logical_path
+            ]
+            if managed:
+                return min(
+                    managed,
+                    key=lambda item: (
+                        item.get("createdTime") or item.get("modifiedTime") or "",
+                        str(item["id"]),
+                    ),
+                )
+        return max(
+            files,
+            key=lambda item: (
+                item.get("modifiedTime") or "",
+                item.get("createdTime") or "",
+                str(item["id"]),
+            ),
         )
-        response = self._execute(response)
-        files = response.get("files", [])
-        return files[0] if files else None
+
+    @staticmethod
+    def _select_oldest_child(files: list[dict[str, Any]]) -> dict[str, Any]:
+        return min(
+            files,
+            key=lambda item: (
+                item.get("createdTime") or item.get("modifiedTime") or "",
+                str(item["id"]),
+            ),
+        )
+
+    def _trash_managed_duplicates(
+        self,
+        logical_path: str,
+        canonical_id: str,
+        candidates: list[dict[str, Any]],
+    ) -> None:
+        for candidate in candidates:
+            if candidate["id"] == canonical_id:
+                continue
+            if (
+                candidate.get("appProperties", {}).get(self.LOGICAL_PATH_PROPERTY)
+                != logical_path
+            ):
+                continue
+            self._trash_created_duplicate(
+                canonical_path=logical_path,
+                duplicate_id=candidate["id"],
+            )
+
+    def _trash_created_duplicate(self, canonical_path: str, duplicate_id: str) -> None:
+        try:
+            self._execute(
+                self.service.files().update(
+                    fileId=duplicate_id,
+                    body={"trashed": True},
+                    fields="id,name,trashed",
+                    supportsAllDrives=True,
+                )
+            )
+        except Exception as exc:
+            logger.warning(
+                "Drive duplicate cleanup failed at %s for %s: %s",
+                canonical_path,
+                duplicate_id,
+                exc,
+            )
 
     def _list_files_recursive(self, folder_id: str, path_prefix: str) -> list[DriveFile]:
         files: list[DriveFile] = []
@@ -208,6 +474,10 @@ class GoogleDriveAdapter:
 
     def _execute(self, request: Any) -> Any:
         return request.execute(num_retries=self.num_retries)
+
+    @staticmethod
+    def _execute_create(request: Any) -> Any:
+        return request.execute(num_retries=0)
 
 
 def build_drive_service(config: Any) -> Any:

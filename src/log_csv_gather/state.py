@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -181,6 +183,20 @@ class StateRepository:
             return not (record.source_size == source_size and record.content_hash == content_hash)
         return False
 
+    def should_hash_upload(self, drive_path: str, source_size: int, source_mtime: float) -> bool:
+        """Return whether a candidate needs a content hash and Drive lookup."""
+        record = self.get_upload_by_drive_path(drive_path)
+        if record is None:
+            return True
+        if record.status in {"failed", "pending"}:
+            return True
+        if record.status == "uploaded":
+            return not (
+                record.source_size == source_size
+                and record.source_mtime == source_mtime
+            )
+        return False
+
     def should_process_download(self, drive_file_id: str, drive_size: int, content_hash: str) -> bool:
         record = self.get_download_by_drive_file_id(drive_file_id)
         if record is None:
@@ -255,20 +271,21 @@ class StateRepository:
         return [self._action_result_from_row(row) for row in rows]
 
     def clear(self) -> None:
-        conn = self._connect()
-        try:
+        with self._connect() as conn:
             conn.execute("DELETE FROM uploads")
             conn.execute("DELETE FROM downloads")
             conn.execute("DELETE FROM action_results")
             conn.execute("DELETE FROM sqlite_sequence WHERE name IN ('uploads', 'downloads')")
-            conn.commit()
-        finally:
-            conn.close()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(self.db_path)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
 
     def _ensure_schema(self) -> None:
         with self._connect() as conn:

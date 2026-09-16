@@ -12,13 +12,16 @@ ProgressInput = str | ProgressEvent
 ProgressCallback = Callable[[ProgressInput], None]
 JobCallable = Callable[[ProgressCallback], dict[str, Any]]
 JobCompletionCallback = Callable[["Job"], None]
+JobFinalizer = Callable[[], None]
 
 
 class JobAlreadyRunning(RuntimeError):
-    def __init__(self, action: str, existing_job_id: str) -> None:
-        super().__init__(f"{action} is already running as {existing_job_id}")
+    def __init__(self, action: str, existing_job_id: str, existing_action: str | None = None) -> None:
+        running_action = existing_action or action
+        super().__init__(f"{running_action} is already running as {existing_job_id}")
         self.action = action
         self.existing_job_id = existing_job_id
+        self.existing_action = running_action
 
 
 @dataclass
@@ -70,15 +73,15 @@ class JobManager:
         with self._lock:
             self._completion_callback = callback
 
-    def start(self, action: str, callback: JobCallable) -> Job:
+    def start(self, action: str, callback: JobCallable, finalizer: JobFinalizer | None = None) -> Job:
         with self._lock:
-            existing = self._find_active_by_action(action)
+            existing = self._find_active()
             if existing:
-                raise JobAlreadyRunning(action, existing.id)
+                raise JobAlreadyRunning(action, existing.id, existing.action)
             job = Job(id=f"job-{next(self._counter)}", action=action)
             self._jobs[job.id] = job
             self._append_event_locked(job, f"queued {action}", "info")
-            future = self._executor.submit(self._run_job, job.id, callback)
+            future = self._executor.submit(self._run_job, job.id, callback, finalizer)
             self._futures[job.id] = future
             return job
 
@@ -90,6 +93,11 @@ class JobManager:
         with self._lock:
             return self._jobs.get(job_id)
 
+    def get_snapshot(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return job.to_dict() if job else None
+
     def wait(self, job_id: str, timeout: float | None = None) -> Job:
         future = self._futures[job_id]
         future.result(timeout=timeout)
@@ -99,11 +107,20 @@ class JobManager:
         with self._lock:
             return list(reversed(self._feed[-limit:]))
 
+    def active_job(self) -> Job | None:
+        with self._lock:
+            return self._find_active()
+
+    def active_job_snapshot(self) -> dict[str, Any] | None:
+        with self._lock:
+            job = self._find_active()
+            return job.to_dict() if job else None
+
     def has_active_jobs(self) -> bool:
         with self._lock:
-            return any(job.status in {"queued", "running"} for job in self._jobs.values())
+            return self._find_active() is not None
 
-    def _run_job(self, job_id: str, callback: JobCallable) -> None:
+    def _run_job(self, job_id: str, callback: JobCallable, finalizer: JobFinalizer | None) -> None:
         with self._lock:
             job = self._jobs[job_id]
             job.status = "running"
@@ -129,6 +146,7 @@ class JobManager:
                 job.ended_at = _now()
                 self._append_event_locked(job, f"failed {job.action}: {exc}", "error")
                 self._run_completion_callback(job)
+                self._run_finalizer(job, finalizer)
             return
 
         with self._lock:
@@ -136,12 +154,16 @@ class JobManager:
             job.status = "succeeded"
             job.result = result
             job.ended_at = _now()
-            self._append_event_locked(job, f"succeeded {job.action}", "info")
+            if job.action == "doctor" and result.get("ok") is False:
+                self._append_event_locked(job, "completed doctor: health checks failed", "error")
+            else:
+                self._append_event_locked(job, f"succeeded {job.action}", "info")
             self._run_completion_callback(job)
+            self._run_finalizer(job, finalizer)
 
-    def _find_active_by_action(self, action: str) -> Job | None:
+    def _find_active(self) -> Job | None:
         for job in self._jobs.values():
-            if job.action == action and job.status in {"queued", "running"}:
+            if job.status in {"queued", "running"}:
                 return job
         return None
 
@@ -167,6 +189,14 @@ class JobManager:
             callback(job)
         except Exception:
             self._append_event_locked(job, f"failed to record action result for {job.action}", "error")
+
+    def _run_finalizer(self, job: Job, finalizer: JobFinalizer | None) -> None:
+        if finalizer is None:
+            return
+        try:
+            finalizer()
+        except Exception:
+            self._append_event_locked(job, f"failed to finalize {job.action}", "error")
 
 
 def _now() -> str:

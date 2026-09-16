@@ -10,6 +10,7 @@ def render_status(config: AppConfig, repo: StateRepository, details: bool = Fals
     lines = [
         f"pc_id: {config.pc_id}",
         f"role: {config.role}",
+        *([f"source_profile: {config.source_profile}"] if config.role == "uploader" else []),
         f"state_db: {repo.db_path}",
         f"uploads: {_format_counts(uploads)}",
         f"downloads: {_format_counts(downloads)}",

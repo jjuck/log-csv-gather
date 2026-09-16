@@ -142,6 +142,11 @@ def _action_tone(status: str, payload: dict[str, Any]) -> str:
         return "amber"
     if int(payload.get("failed_count") or 0) > 0:
         return "yellow"
+    if (
+        int(payload.get("invalid_name_count") or 0) > 0
+        or int(payload.get("invalid_content_count") or 0) > 0
+    ):
+        return "yellow"
     return "green"
 
 
@@ -153,11 +158,25 @@ def _action_message(action: str, status: str, payload: dict[str, Any], error: st
     if payload.get("message"):
         return str(payload["message"])
     if "processed_count" in payload:
-        return (
+        message = (
             f"{action}: processed={payload.get('processed_count', 0)} "
             f"success={payload.get('success_count', 0)} failed={payload.get('failed_count', 0)} "
             f"conflict={payload.get('conflict_count', 0)}"
         )
+        deferred = (
+            int(payload.get("current_day_deferred_count") or 0),
+            int(payload.get("unstable_deferred_count") or 0),
+            int(payload.get("invalid_name_count") or 0),
+            int(payload.get("invalid_content_count") or 0),
+            int(payload.get("legacy_ignored_count") or 0),
+        )
+        if any(deferred):
+            message += (
+                f" current_day_deferred={deferred[0]} unstable_deferred={deferred[1]}"
+                f" invalid_name={deferred[2]} invalid_content={deferred[3]}"
+                f" legacy_ignored={deferred[4]}"
+            )
+        return message
     return f"{action} {status}"
 
 

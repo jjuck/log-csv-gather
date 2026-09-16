@@ -6,7 +6,7 @@
     <title>Log CSV Gather - Dashboard</title>
     <link rel="stylesheet" href="/static/app.css">
   </head>
-  <body data-role="{{ role }}" data-setup-required="{% if setup_required %}true{% else %}false{% endif %}">
+  <body data-role="{{ role }}" data-setup-required="{% if doctor_verification_required %}true{% else %}false{% endif %}">
     <header class="topbar">
       <div class="brand-row">
         <strong class="brand">CSV Ops Console</strong>
@@ -163,9 +163,10 @@
               <div><dt>pc_id:</dt><dd data-context-pc-id>{{ pc_id }}</dd></div>
               <div><dt>config:</dt><dd><code data-config-path>{{ config_path }}</code></dd></div>
               <div><dt>Drive root:</dt><dd><code data-drive-root>{{ drive_root_folder_id }}</code></dd></div>
+              <div><dt>source profile:</dt><dd data-source-profile>{{ source_profile }}</dd></div>
               <div><dt>source:</dt><dd><code data-source-root>{{ source_root }}</code></dd></div>
               <div><dt>download:</dt><dd><code data-download-root>{{ download_root }}</code></dd></div>
-              <div><dt>group:</dt><dd>{{ group_name }}</dd></div>
+              <div><dt>group:</dt><dd data-group-name>{{ group_name }}</dd></div>
               <div><dt>machine:</dt><dd data-machine-id>{{ machine_id }}</dd></div>
             </dl>
           </div>
@@ -215,6 +216,14 @@
             </label>
 
             <div class="role-panel wide" data-setup-role-panel="uploader">
+              <label>
+                <span>로그 종류</span>
+                <select name="source_profile" data-setup-source-profile>
+                  <option value="legacy_summary" {% if source_profile == "legacy_summary" %}selected{% endif %}>기존 성능검사기</option>
+                  <option value="current_mes_daily" {% if source_profile == "current_mes_daily" %}selected{% endif %}>Current MES</option>
+                  <option value="ranc_daily" {% if source_profile == "ranc_daily" %}selected{% endif %}>RANC Auto Inspector</option>
+                </select>
+              </label>
               <label>
                 <span>검사기명</span>
                 <input type="text" name="machine_id" value="{{ machine_id if machine_id != '-' else '성능검사기_1' }}" data-setup-machine-id>

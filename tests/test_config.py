@@ -25,6 +25,7 @@ state_dir: "{(tmp_path / "state").as_posix()}"
     config = load_config(config_file)
 
     assert config.role == "uploader"
+    assert config.source_profile == "legacy_summary"
     assert config.file_stable_minutes == 5
     assert config.progress_every == 10
     assert config.drive_timeout_seconds == 60
@@ -41,6 +42,125 @@ state_dir: "{(tmp_path / "state").as_posix()}"
     assert config.log_type_mappings["HM-3903-011 Test data"] == "3903"
     assert config.log_type_mappings["LITE Test data"] == "LITE"
     assert config.log_type_mappings["SMIC_Test data"] == "SMIC"
+
+
+@pytest.mark.parametrize(
+    ("source_profile", "group_name"),
+    [
+        ("legacy_summary", "Array_MIC"),
+        ("current_mes_daily", "Current_Mes"),
+        ("ranc_daily", "ANCR_Sensor"),
+    ],
+)
+def test_loads_supported_source_profiles(
+    tmp_path: Path,
+    source_profile: str,
+    group_name: str,
+) -> None:
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        f"""
+role: uploader
+pc_id: field-pc-01
+source_profile: {source_profile}
+group_name: {group_name}
+machine_id: machine-1
+drive_root_folder_id: drive-root-id
+source_root: "{source_root.as_posix()}"
+state_dir: "{(tmp_path / "state").as_posix()}"
+""",
+        encoding="utf-8",
+    )
+
+    config = load_config(config_file)
+
+    assert config.source_profile == source_profile
+    assert config.group_name == group_name
+
+
+@pytest.mark.parametrize(
+    ("source_profile", "group_name", "expected_group"),
+    [
+        ("current_mes_daily", "RANC", "Current_Mes"),
+        ("ranc_daily", "Current_Mes", "ANCR_Sensor"),
+        ("ranc_daily", "RANC", "ANCR_Sensor"),
+    ],
+)
+def test_rejects_daily_source_profile_group_name_mismatch(
+    tmp_path: Path,
+    source_profile: str,
+    group_name: str,
+    expected_group: str,
+) -> None:
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        f"""
+role: uploader
+pc_id: field-pc-01
+source_profile: {source_profile}
+group_name: {group_name}
+machine_id: machine-1
+drive_root_folder_id: drive-root-id
+source_root: "{source_root.as_posix()}"
+state_dir: "{(tmp_path / "state").as_posix()}"
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(
+        ConfigError,
+        match=rf"group_name must be '{expected_group}' for source_profile '{source_profile}'",
+    ):
+        load_config(config_file)
+
+
+def test_rejects_unknown_source_profile(tmp_path: Path) -> None:
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        f"""
+role: uploader
+pc_id: field-pc-01
+source_profile: unknown
+group_name: Application
+machine_id: machine-1
+drive_root_folder_id: drive-root-id
+source_root: "{source_root.as_posix()}"
+state_dir: "{(tmp_path / "state").as_posix()}"
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ConfigError, match="source_profile"):
+        load_config(config_file)
+
+
+def test_downloader_does_not_require_uploader_profile_fields(tmp_path: Path) -> None:
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        f"""
+role: downloader
+pc_id: management-pc-01
+source_profile: ranc_daily
+drive_root_folder_id: drive-root-id
+download_root: "{(tmp_path / "downloads").as_posix()}"
+state_dir: "{(tmp_path / "state").as_posix()}"
+""",
+        encoding="utf-8",
+    )
+
+    config = load_config(config_file)
+
+    assert config.role == "downloader"
+    assert config.source_profile == "ranc_daily"
+    assert config.source_root is None
+    assert config.group_name is None
+    assert config.machine_id is None
 
 
 def test_rejects_downloader_without_download_root(tmp_path: Path) -> None:
