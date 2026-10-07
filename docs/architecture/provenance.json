@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "authored_on": "2026-10-07",
+  "source_repository": {
+    "url": "https://github.com/jjuck/log-csv-gather.git",
+    "provider": "github",
+    "link_mode": "web",
+    "revision": "3f2b19dc2b3fcb8731573e9bedb78f0ab12ff325"
+  },
+  "generator": {
+    "name": "Archify",
+    "version": "3.0.1"
+  },
+  "specification_sha256": "1c26d0cd57c595b7476d1c4622c70dd978566c30d5e64109ec7dc5be8380aa47",
+  "original_html_sha256": "69f4a37d9b1415aac4e2d97c14d08f34adad821c4cd7ff63f59a9bebfacba930",
+  "published_html_sha256": "d88bd2b3148746b542039591d73a1fcfffd77b88cba45baf02bef8c8c834bb4f",
+  "preview_sha256": "874984998949c7b95c0523b8ae490381bf2189b14cd144aac0e93d7dff4cbc41",
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "visual_review": "light/dark 2048x1320 captures inspected",
+  "preview": {
+    "width": 2048,
+    "height": 1320,
+    "theme": "light"
+  },
+  "normalization": "Removed whitespace on blank CSS lines only; original browser evidence binds original HTML",
+  "candidate_transform": "meta.output only",
+  "snapshot": "committed-source; not live runtime/test validation",
+  "layout_advice": {
+    "resolvedCrossovers": 6,
+    "routesOverSuggestedBends": 6,
+    "routesOverSuggestedStretch": 3
+  }
+}

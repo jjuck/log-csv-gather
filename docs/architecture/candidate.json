@@ -1,0 +1,511 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "log-csv-gather · 현장 CSV에서 관리 PC까지",
+    "output": "docs/architecture/index.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/jjuck/log-csv-gather.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "3f2b19dc2b3fcb8731573e9bedb78f0ab12ff325"
+    }
+  },
+  "components": [
+    {
+      "id": "dashboard",
+      "type": "frontend",
+      "label": "운영 대시보드 · FastAPI",
+      "sublabel": "설정 / Auth / Doctor / Once / 상태",
+      "pos": [
+        490,
+        40
+      ],
+      "size": [
+        280,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/log_csv_gather/web/launcher.py",
+          "line": 53,
+          "end_line": 74
+        },
+        {
+          "path": "src/log_csv_gather/web/app.py",
+          "line": 298,
+          "end_line": 349
+        },
+        {
+          "path": "src/log_csv_gather/web/actions.py",
+          "line": 86,
+          "end_line": 104,
+          "label": "대시보드의 SQLite 직접 조회"
+        }
+      ]
+    },
+    {
+      "id": "config",
+      "type": "backend",
+      "label": "역할·프로필 설정",
+      "sublabel": "ActiveConfigManager · active.yaml",
+      "tag": "작업 중 변경 차단",
+      "pos": [
+        40,
+        40
+      ],
+      "size": [
+        280,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/log_csv_gather/active_config.py",
+          "line": 75,
+          "end_line": 89
+        },
+        {
+          "path": "src/log_csv_gather/active_config.py",
+          "line": 101,
+          "end_line": 144
+        },
+        {
+          "path": "src/log_csv_gather/web/app.py",
+          "line": 482,
+          "end_line": 570
+        }
+      ]
+    },
+    {
+      "id": "scheduler",
+      "type": "backend",
+      "label": "Windows 작업 스케줄러",
+      "sublabel": "등록·활성화된 작업만 반복 실행",
+      "pos": [
+        940,
+        40
+      ],
+      "size": [
+        240,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/log_csv_gather/web/app.py",
+          "line": 379,
+          "end_line": 405
+        },
+        {
+          "path": "src/log_csv_gather/scheduler.py",
+          "line": 79,
+          "end_line": 90
+        },
+        {
+          "path": "src/log_csv_gather/scheduler.py",
+          "line": 143,
+          "end_line": 175
+        }
+      ]
+    },
+    {
+      "id": "execution",
+      "type": "backend",
+      "label": "역할별 작업 실행",
+      "sublabel": "수동 JobManager / 예약·직접 CLI",
+      "tag": "역할 제한 · 작업 잠금",
+      "pos": [
+        490,
+        250
+      ],
+      "size": [
+        280,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/log_csv_gather/cli.py",
+          "line": 15,
+          "end_line": 77
+        },
+        {
+          "path": "src/log_csv_gather/web/actions.py",
+          "line": 43,
+          "end_line": 66
+        },
+        {
+          "path": "src/log_csv_gather/web/actions.py",
+          "line": 115,
+          "end_line": 129
+        }
+      ]
+    },
+    {
+      "id": "auth",
+      "type": "security",
+      "label": "Drive 인증·점검",
+      "sublabel": "Auth / Doctor · 접근 점검",
+      "pos": [
+        940,
+        250
+      ],
+      "size": [
+        240,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/log_csv_gather/web/actions.py",
+          "line": 45,
+          "end_line": 55
+        },
+        {
+          "path": "src/log_csv_gather/drive.py",
+          "line": 483,
+          "end_line": 520
+        },
+        {
+          "path": "src/log_csv_gather/workflows.py",
+          "line": 440,
+          "end_line": 475
+        }
+      ]
+    },
+    {
+      "id": "uploader",
+      "type": "backend",
+      "label": "현장 PC · 업로더",
+      "sublabel": "Scanner / run_upload / DriveAdapter",
+      "tag": "안정화·프로필 검사 통과",
+      "pos": [
+        270,
+        470
+      ],
+      "size": [
+        250,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/log_csv_gather/scanner.py",
+          "line": 97,
+          "end_line": 293
+        },
+        {
+          "path": "src/log_csv_gather/workflows.py",
+          "line": 165,
+          "end_line": 254
+        },
+        {
+          "path": "src/log_csv_gather/drive.py",
+          "line": 85,
+          "end_line": 101
+        }
+      ]
+    },
+    {
+      "id": "source",
+      "type": "external",
+      "label": "현장 CSV",
+      "sublabel": "source_root",
+      "pos": [
+        40,
+        470
+      ],
+      "size": [
+        150,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/log_csv_gather/scanner.py",
+          "line": 127,
+          "end_line": 180
+        },
+        {
+          "path": "src/log_csv_gather/scanner.py",
+          "line": 212,
+          "end_line": 293
+        },
+        {
+          "path": "src/log_csv_gather/drive.py",
+          "line": 85,
+          "end_line": 101
+        }
+      ]
+    },
+    {
+      "id": "downloader",
+      "type": "backend",
+      "label": "관리 PC · 다운로더",
+      "sublabel": "run_download / DriveAdapter",
+      "tag": "필터·기존 파일 충돌 검사",
+      "pos": [
+        710,
+        470
+      ],
+      "size": [
+        250,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/log_csv_gather/workflows.py",
+          "line": 304,
+          "end_line": 386
+        },
+        {
+          "path": "src/log_csv_gather/workflows.py",
+          "line": 766,
+          "end_line": 783
+        },
+        {
+          "path": "src/log_csv_gather/drive.py",
+          "line": 115,
+          "end_line": 137
+        }
+      ]
+    },
+    {
+      "id": "destination",
+      "type": "external",
+      "label": "관리 PC CSV",
+      "sublabel": "download_root",
+      "pos": [
+        1040,
+        470
+      ],
+      "size": [
+        140,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/log_csv_gather/drive.py",
+          "line": 115,
+          "end_line": 137
+        },
+        {
+          "path": "src/log_csv_gather/workflows.py",
+          "line": 347,
+          "end_line": 363
+        },
+        {
+          "path": "src/log_csv_gather/workflows.py",
+          "line": 774,
+          "end_line": 783
+        }
+      ]
+    },
+    {
+      "id": "drive",
+      "type": "cloud",
+      "label": "공유 Google Drive",
+      "sublabel": "logs/ CSV · status/ JSON",
+      "pos": [
+        490,
+        670
+      ],
+      "size": [
+        280,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/log_csv_gather/drive.py",
+          "line": 85,
+          "end_line": 204
+        },
+        {
+          "path": "src/log_csv_gather/workflows.py",
+          "line": 450,
+          "end_line": 476
+        },
+        {
+          "path": "src/log_csv_gather/workflows.py",
+          "line": 925,
+          "end_line": 930
+        }
+      ]
+    },
+    {
+      "id": "state",
+      "type": "database",
+      "label": "PC별 SQLite 처리 이력",
+      "sublabel": "StateRepository · state.sqlite",
+      "tag": "업로드·다운로드·UI 작업 결과",
+      "pos": [
+        490,
+        880
+      ],
+      "size": [
+        280,
+        76
+      ],
+      "sources": [
+        {
+          "path": "src/log_csv_gather/state.py",
+          "line": 76,
+          "end_line": 165
+        },
+        {
+          "path": "src/log_csv_gather/state.py",
+          "line": 176,
+          "end_line": 208
+        },
+        {
+          "path": "src/log_csv_gather/state.py",
+          "line": 234,
+          "end_line": 288
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "ui-config",
+      "from": "dashboard",
+      "to": "config",
+      "label": "설정 저장",
+      "variant": "dashed"
+    },
+    {
+      "id": "ui-scheduler",
+      "from": "dashboard",
+      "to": "scheduler",
+      "label": "등록·켜기",
+      "variant": "dashed"
+    },
+    {
+      "id": "ui-job",
+      "from": "dashboard",
+      "to": "execution",
+      "label": "HTTP 수동 실행",
+      "variant": "emphasis"
+    },
+    {
+      "id": "schedule-cli",
+      "from": "scheduler",
+      "to": "execution",
+      "label": "등록·활성화 → CLI",
+      "variant": "dashed"
+    },
+    {
+      "id": "execute-auth",
+      "from": "execution",
+      "to": "auth",
+      "label": "Auth / Doctor",
+      "variant": "security"
+    },
+    {
+      "id": "execute-upload",
+      "from": "execution",
+      "to": "uploader",
+      "label": "uploader 역할",
+      "variant": "emphasis"
+    },
+    {
+      "id": "execute-download",
+      "from": "execution",
+      "to": "downloader",
+      "label": "downloader 역할",
+      "variant": "emphasis"
+    },
+    {
+      "id": "upload-read",
+      "from": "uploader",
+      "to": "source",
+      "label": "읽기"
+    },
+    {
+      "id": "upload-drive",
+      "from": "uploader",
+      "to": "drive",
+      "label": "충돌 없으면 생성"
+    },
+    {
+      "id": "download-drive",
+      "from": "downloader",
+      "to": "drive",
+      "label": "목록·CSV 요청"
+    },
+    {
+      "id": "download-write",
+      "from": "downloader",
+      "to": "destination",
+      "label": "신규 쓰기"
+    },
+    {
+      "id": "upload-state",
+      "from": "uploader",
+      "to": "state",
+      "label": "이력 조회·기록"
+    },
+    {
+      "id": "download-state",
+      "from": "downloader",
+      "to": "state",
+      "label": "이력 조회·기록"
+    },
+    {
+      "id": "job-state",
+      "from": "execution",
+      "to": "state",
+      "label": "UI 결과 기록",
+      "variant": "dashed"
+    },
+    {
+      "id": "doctor-drive",
+      "from": "auth",
+      "to": "drive",
+      "label": "Doctor: 상태 쓰기 시도",
+      "variant": "security"
+    },
+    {
+      "id": "ui-local-status",
+      "from": "dashboard",
+      "to": "state",
+      "label": "로컬 현황 조회"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "운영 흐름과 실행 주체",
+      "items": [
+        "대시보드에서 역할·경로를 설정하고 Auth → Doctor → Dry-run → Once를 선택합니다.",
+        "수동 실행은 JobManager, 예약 실행은 run.bat 또는 Python CLI가 같은 워크플로를 호출합니다.",
+        "역할 변경·설정 저장 전 등록된 예약 작업을 해제합니다. 작업 중 변경은 잠금으로 차단합니다.",
+        "설정 변경 후 Doctor 경고는 UI 확인 절차입니다. API에서 Doctor 성공을 강제하는 조건은 없습니다."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "CSV 선별과 덮어쓰기 방지",
+      "items": [
+        "legacy_summary는 YYYYMMDD 폴더의 总数据 CSV를 선별합니다. 모든 프로필에 파일 안정화 시간이 적용됩니다.",
+        "current_mes_daily·ranc_daily는 ICT 당일·미래 파일을 제외하고 정확한 일일 파일명·헤더·BOM을 검사합니다.",
+        "업로드는 메타데이터·MD5와 스캔 후 파일 변경 여부를 확인합니다. 같은 Drive 경로에 다른 내용이 있으면 충돌을 기록합니다.",
+        "다운로드는 그룹·타입·검사기 필터를 적용합니다. 기존 로컬 파일이 다른 내용이면 덮어쓰지 않습니다."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "저장·오류 경계",
+      "items": [
+        "업로더·다운로더·UI 작업은 StateRepository에 이력을 기록합니다. 대시보드는 JobManager와 별도로 SQLite의 처리 건수·작업 결과·충돌을 직접 조회합니다.",
+        "DriveAdapter가 업로드 CSV를 읽고 Drive API로 생성하며, 다운로드 바이트는 관리 PC 파일에 직접 씁니다.",
+        "일시적 전송 실패는 기본 10초 후 한 번 더 시도합니다. 영구 Drive 오류는 해당 루프를 중단합니다.",
+        "업로드·다운로드 요약은 Drive status/ 기록을 시도하며 실패는 경고로 남깁니다. Doctor는 점검 결과에 따라 상태 쓰기를 생략하거나 쓰기 실패를 결과에 반영합니다. 인증·운영 데이터는 도식에 포함하지 않습니다."
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "도식 범위",
+      "items": [
+        "고정 커밋의 소스 호출·분기를 추적한 구조입니다. 운영 중인 계정·작업·전송 성공을 검증한 결과는 아닙니다.",
+        "노드를 선택하면 커밋에 고정된 근거 파일을 확인할 수 있습니다. 기본 뷰어 조작부와 HTML 언어 표시는 영어입니다."
+      ]
+    }
+  ]
+}
