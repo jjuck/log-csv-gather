@@ -1,3 +1,5 @@
+https://github.com/user-attachments/assets/450ba9ac-1e3a-4b67-a90e-27996a0dc4f7
+
 # log-csv-gather
 
 현장 PC에서 생성되는 CSV 로그를 Google Drive로 업로드하고, 관리 PC에서 같은 Drive 폴더의 로그를 로컬로 다운로드하는 로컬 전용 운영 도구입니다.
