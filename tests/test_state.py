@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from log_csv_gather.state import ActionResult, DownloadRecord, StateRepository, UploadRecord, reset_state_database
 
 
-def test_upload_state_skips_uploaded_retries_failed_and_preserves_conflict(tmp_path: Path) -> None:
+def test_upload_state_skips_uploaded_and_reevaluates_failed_and_conflict(tmp_path: Path) -> None:
     repo = StateRepository(tmp_path / "state.sqlite")
 
     uploaded = UploadRecord(
@@ -27,8 +27,9 @@ def test_upload_state_skips_uploaded_retries_failed_and_preserves_conflict(tmp_p
     repo.upsert_upload(uploaded.with_status("failed", last_error="network"))
     assert repo.should_process_upload(uploaded.drive_path, uploaded.source_size, uploaded.content_hash) is True
 
+    # conflict는 원본이 Drive 사본보다 커졌을 수 있으므로 매 실행마다 다시 판단한다.
     repo.upsert_upload(uploaded.with_status("conflict", last_error="different content"))
-    assert repo.should_process_upload(uploaded.drive_path, uploaded.source_size, uploaded.content_hash) is False
+    assert repo.should_process_upload(uploaded.drive_path, uploaded.source_size, uploaded.content_hash) is True
 
 
 def test_upload_state_skips_hash_when_uploaded_metadata_is_unchanged(tmp_path: Path) -> None:
@@ -57,7 +58,7 @@ def test_upload_state_skips_hash_when_uploaded_metadata_is_unchanged(tmp_path: P
     assert repo.should_hash_upload(uploaded.drive_path, 123, 456.5) is True
 
     repo.upsert_upload(uploaded.with_status("conflict", last_error="different content"))
-    assert repo.should_hash_upload(uploaded.drive_path, 124, 999.0) is False
+    assert repo.should_hash_upload(uploaded.drive_path, 123, 456.5) is True
 
 
 def test_state_connections_release_database_for_immediate_windows_cleanup(tmp_path: Path) -> None:
@@ -70,7 +71,7 @@ def test_state_connections_release_database_for_immediate_windows_cleanup(tmp_pa
         assert moved_path.exists()
 
 
-def test_download_state_skips_downloaded_retries_failed_and_preserves_conflict(tmp_path: Path) -> None:
+def test_download_state_skips_downloaded_and_reevaluates_failed_and_conflict(tmp_path: Path) -> None:
     repo = StateRepository(tmp_path / "state.sqlite")
 
     downloaded = DownloadRecord(
@@ -92,8 +93,9 @@ def test_download_state_skips_downloaded_retries_failed_and_preserves_conflict(t
     repo.upsert_download(downloaded.with_status("failed", last_error="network"))
     assert repo.should_process_download(downloaded.drive_file_id, downloaded.drive_size, downloaded.content_hash) is True
 
+    # conflict는 Drive 파일이 갱신되어 다시 받아야 할 수 있으므로 매 실행마다 다시 판단한다.
     repo.upsert_download(downloaded.with_status("conflict", last_error="different content"))
-    assert repo.should_process_download(downloaded.drive_file_id, downloaded.drive_size, downloaded.content_hash) is False
+    assert repo.should_process_download(downloaded.drive_file_id, downloaded.drive_size, downloaded.content_hash) is True
 
 
 def test_action_result_is_persisted_by_action_name(tmp_path: Path) -> None:

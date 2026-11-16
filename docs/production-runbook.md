@@ -283,7 +283,13 @@ Structural errors stop early because retries are unlikely to help:
 - uploader source root inaccessible
 - downloader destination root cannot be created or written
 
-`conflict` means different content already exists at the normalized target path. Conflict items are not retried automatically.
+`conflict` means different content already exists at the normalized target path and the grow-only rule below does not apply. Conflict items are re-evaluated on every run (they are not skipped forever), so they recover automatically once the grow-only rule applies.
+
+Grow-only refresh rule (legacy performance-tester logs are append-only and may be uploaded mid-day when the tester pauses for more than `file_stable_minutes`):
+
+- Upload: if the source file is larger than the existing Drive file, the Drive file content is replaced in place (`files.update`; same file id and folder) and the record becomes `uploaded`.
+- Download: if the local copy is smaller than the Drive file, it is treated as an older truncated copy and re-downloaded through a `.part` temporary file that replaces the local file only after the download completes.
+- Same size or shrunk with different content: still recorded as `conflict`; nothing is overwritten.
 
 Operational conflict rule:
 

@@ -35,6 +35,9 @@ class DriveAdapter(Protocol):
     def upload_file(self, local_path: Path, drive_path: str) -> DriveFile:
         ...
 
+    def update_file(self, drive_file_id: str, local_path: Path, drive_path: str) -> DriveFile:
+        ...
+
     def list_files(self, prefix: str = "logs/") -> list[DriveFile]:
         ...
 
@@ -100,6 +103,21 @@ class GoogleDriveAdapter:
         item = self._execute_create(item)
         return self._to_drive_file(item, drive_path)
 
+    def update_file(self, drive_file_id: str, local_path: Path, drive_path: str) -> DriveFile:
+        """Replace the content of an existing Drive file, keeping its id and location."""
+        from googleapiclient.http import MediaFileUpload
+
+        media = MediaFileUpload(str(local_path), mimetype="text/csv", resumable=True)
+        item = self._execute(
+            self.service.files().update(
+                fileId=drive_file_id,
+                media_body=media,
+                fields="id,name,size,md5Checksum,modifiedTime",
+                supportsAllDrives=True,
+            )
+        )
+        return self._to_drive_file(item, drive_path)
+
     def list_files(self, prefix: str = "logs/") -> list[DriveFile]:
         clean_prefix = prefix.strip("/")
         if not clean_prefix:
@@ -122,11 +140,17 @@ class GoogleDriveAdapter:
         metadata = self._execute(metadata)
         request = self.service.files().get_media(fileId=drive_file_id)
         local_path.parent.mkdir(parents=True, exist_ok=True)
-        with local_path.open("wb") as file:
-            downloader = MediaIoBaseDownload(file, request)
-            done = False
-            while not done:
-                _, done = downloader.next_chunk(num_retries=self.num_retries)
+        # 기존 파일을 갱신할 때 중간에 실패해도 이전 내용이 깨지지 않도록 임시 파일에 받은 뒤 교체한다.
+        partial_path = local_path.with_name(local_path.name + ".part")
+        try:
+            with partial_path.open("wb") as file:
+                downloader = MediaIoBaseDownload(file, request)
+                done = False
+                while not done:
+                    _, done = downloader.next_chunk(num_retries=self.num_retries)
+            partial_path.replace(local_path)
+        finally:
+            partial_path.unlink(missing_ok=True)
         return DriveFile(
             id=metadata["id"],
             path="",

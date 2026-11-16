@@ -866,3 +866,29 @@ def test_new_folder_race_with_only_rival_visible_fails_before_child_write() -> N
     resource = service.files_resource
     assert resource.call_order == ["list", "create", "list"]
     assert resource.update_calls == []
+
+
+def test_update_file_replaces_content_of_existing_drive_file(tmp_path: Path) -> None:
+    local_file = tmp_path / "log.csv"
+    local_file.write_text("value\n1\n2\n", encoding="utf-8")
+    updated = {
+        "id": "existing-id",
+        "name": "log.csv",
+        "size": str(local_file.stat().st_size),
+        "md5Checksum": "new-checksum",
+        "modifiedTime": "2026-11-16T01:00:00.000Z",
+    }
+    service = FakeService(update_responses=[updated])
+    adapter = GoogleDriveAdapter(service, "root-folder-id", num_retries=4)
+
+    result = adapter.update_file("existing-id", local_file, "logs/Array_MIC/3203/m/261113/261113_3203.csv")
+
+    call = service.files_resource.update_calls[0]
+    assert call["fileId"] == "existing-id"
+    assert call["supportsAllDrives"] is True
+    assert "media_body" in call
+    assert "addParents" not in call and "body" not in call
+    assert service.files_resource.update_requests[0].execute_kwargs == [{"num_retries": 4}]
+    assert result.id == "existing-id"
+    assert result.size == local_file.stat().st_size
+    assert result.path == "logs/Array_MIC/3203/m/261113/261113_3203.csv"

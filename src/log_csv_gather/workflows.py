@@ -220,6 +220,16 @@ def run_upload(
                     repo.upsert_upload(_upload_record(candidate, existing, content_hash, "uploaded", now))
                     summary = summary.add_success()
                     logger.info("upload already present %s", candidate.drive_path)
+                elif _source_grew_beyond_drive(existing, candidate.source_size):
+                    updated = drive.update_file(existing.id, candidate.source_path, candidate.drive_path)
+                    repo.upsert_upload(_upload_record(candidate, updated, content_hash, "uploaded", now))
+                    summary = summary.add_success()
+                    logger.info(
+                        "upload updated grown file %s (%s -> %s bytes)",
+                        candidate.drive_path,
+                        existing.size,
+                        candidate.source_size,
+                    )
                 else:
                     error = f"Drive conflict at {candidate.drive_path}"
                     repo.upsert_upload(_upload_record(candidate, existing, content_hash, "conflict", now, error))
@@ -348,10 +358,20 @@ def run_download(
         try:
             if local_path.exists():
                 local_hash = md5_file(local_path)
-                if local_path.stat().st_size == drive_file.size and local_hash == drive_file.md5_checksum:
+                local_size = local_path.stat().st_size
+                if local_size == drive_file.size and local_hash == drive_file.md5_checksum:
                     repo.upsert_download(_download_record(drive_file, local_path, parsed, "downloaded", now))
                     summary = summary.add_success()
                     logger.info("download already present %s", local_path)
+                elif _local_is_older_copy(local_size, drive_file):
+                    downloaded = drive.download_file(drive_file.id, local_path)
+                    repo.upsert_download(
+                        _download_record(drive_file, local_path, parsed, "downloaded", now, drive_file=downloaded)
+                    )
+                    summary = summary.add_success()
+                    logger.info(
+                        "download refreshed grown file %s (%s -> %s bytes)", local_path, local_size, drive_file.size
+                    )
                 else:
                     error = f"Local conflict at {local_path}"
                     repo.upsert_download(_download_record(drive_file, local_path, parsed, "conflict", now, error))
@@ -426,6 +446,9 @@ def run_download_dry_run(
             if local_path.stat().st_size == drive_file.size and local_hash == drive_file.md5_checksum:
                 summary = summary.add_skip()
                 logger.info("download dry-run local file already present %s", local_path)
+            elif _local_is_older_copy(local_path.stat().st_size, drive_file):
+                summary = _copy_summary(summary, processed_count=summary.processed_count + 1)
+                logger.info("download dry-run would refresh grown file %s", drive_file.path)
             else:
                 error = f"Local conflict at {local_path}"
                 summary = summary.add_conflict(error)
@@ -634,6 +657,19 @@ def _same_drive_content(drive_file: DriveFile, source_size: int, content_hash: s
     return drive_file.size == source_size and drive_file.md5_checksum == content_hash
 
 
+def _source_grew_beyond_drive(drive_file: DriveFile, source_size: int) -> bool:
+    """검사기 로그는 뒤에 행이 추가되기만 하므로, 원본이 Drive 사본보다 커졌으면 갱신 대상으로 본다.
+
+    크기가 같거나 작아졌는데 내용이 다르면(편집·교체 등) 덮어쓰지 않고 conflict로 남긴다.
+    """
+    return source_size > drive_file.size
+
+
+def _local_is_older_copy(local_size: int, drive_file: DriveFile) -> bool:
+    """다운로드 쪽 대응 규칙: 로컬 사본이 Drive 파일보다 작으면 이전에 받은 잘린 사본으로 보고 다시 받는다."""
+    return local_size < drive_file.size
+
+
 def _candidate_source_is_unchanged(candidate: Any) -> bool:
     try:
         stat = candidate.source_path.stat()
@@ -662,6 +698,11 @@ def _retry_upload_item(
             if _same_drive_content(existing, candidate.source_size, item.content_hash):
                 repo.upsert_upload(_upload_record(candidate, existing, item.content_hash, "uploaded", now))
                 logger.info("upload retry already present %s", candidate.drive_path)
+                return summary.replace_failure_with_success()
+            if _source_grew_beyond_drive(existing, candidate.source_size):
+                updated = drive.update_file(existing.id, candidate.source_path, candidate.drive_path)
+                repo.upsert_upload(_upload_record(candidate, updated, item.content_hash, "uploaded", now))
+                logger.info("upload retry updated grown file %s", candidate.drive_path)
                 return summary.replace_failure_with_success()
             error = f"Drive conflict at {candidate.drive_path}"
             repo.upsert_upload(_upload_record(candidate, existing, item.content_hash, "conflict", now, error))
@@ -693,10 +734,13 @@ def _retry_download_item(
                 repo.upsert_download(_download_record(item.drive_file, item.local_path, item.parsed, "downloaded", now))
                 logger.info("download retry already present %s", item.local_path)
                 return summary.replace_failure_with_success()
-            error = f"Local conflict at {item.local_path}"
-            repo.upsert_download(_download_record(item.drive_file, item.local_path, item.parsed, "conflict", now, error))
-            logger.warning(error)
-            return summary.replace_failure_with_conflict(error)
+            if not _local_is_older_copy(item.local_path.stat().st_size, item.drive_file):
+                error = f"Local conflict at {item.local_path}"
+                repo.upsert_download(
+                    _download_record(item.drive_file, item.local_path, item.parsed, "conflict", now, error)
+                )
+                logger.warning(error)
+                return summary.replace_failure_with_conflict(error)
         downloaded = drive.download_file(item.drive_file.id, item.local_path)
         repo.upsert_download(_download_record(item.drive_file, item.local_path, item.parsed, "downloaded", now, drive_file=downloaded))
         logger.info("download retry completed %s", item.local_path)
