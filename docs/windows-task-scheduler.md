@@ -42,7 +42,7 @@ Use OAuth for personal Google Drive or a shared folder owned by a normal Google 
 
 ```yaml
 credentials_file: "../secrets/oauth-client.json"
-token_file: "../runtime/production/uploader-state/token.json"
+token_file: "../secrets/production/uploader/token.json"
 ```
 
 Use a different `token_file` per PC role or per Windows user.

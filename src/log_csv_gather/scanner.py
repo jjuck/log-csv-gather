@@ -290,4 +290,9 @@ def _daily_csv_header_is_valid(csv_file: Path, source_profile: str) -> bool:
             header = next(csv.reader(text_file), None)
     except (OSError, UnicodeDecodeError, csv.Error):
         return False
-    return tuple(header or ()) == expected_header
+    actual_header = tuple(header or ())
+    if source_profile == "ranc_daily":
+        # 검사기 2026-09 이후 버전은 Input_Filename 컬럼을 SN으로 바꿔 쓴다. 두 형식 모두 받는다.
+        sn_header = tuple("SN" if field == "Input_Filename" else field for field in expected_header)
+        return actual_header in (expected_header, sn_header)
+    return actual_header == expected_header

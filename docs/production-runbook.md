@@ -85,7 +85,7 @@ drive_root_folder_id: replace-with-google-drive-folder-id
 source_root: "E:\\"
 state_dir: "../runtime/production/uploader-state"
 credentials_file: "../secrets/oauth-client.json"
-token_file: "../runtime/production/uploader-state/token.json"
+token_file: "../secrets/production/uploader/token.json"
 file_stable_minutes: 5
 progress_every: 10
 drive_timeout_seconds: 60
@@ -189,7 +189,7 @@ drive_root_folder_id: replace-with-google-drive-folder-id
 download_root: "../runtime/downloads"
 state_dir: "../runtime/production/downloader-state"
 credentials_file: "../secrets/oauth-client.json"
-token_file: "../runtime/production/downloader-state/token.json"
+token_file: "../secrets/production/downloader/token.json"
 progress_every: 10
 drive_timeout_seconds: 60
 drive_num_retries: 3
@@ -306,8 +306,8 @@ Do not delete the existing portable directory and replace it with an empty new d
 2. Back up the entire portable directory.
 3. Preserve these directories when applying the new program files:
    - `configs`: includes the effective `active.yaml`
-   - `runtime`: includes OAuth tokens, SQLite state, and application logs
-   - `secrets`: includes the OAuth client file
+   - `runtime`: includes SQLite state and application logs (and OAuth tokens created by older versions)
+   - `secrets`: includes the OAuth client file and per-role OAuth tokens
    - `python`: the bundled portable Python runtime
 4. Apply the new program files without deleting or replacing those four directories.
 5. Update the effective `configs\active.yaml` through Setup or by editing that file directly. Updating `examples\uploader.config.yaml` or another template does not modify an existing installation.

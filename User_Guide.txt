@@ -37,7 +37,8 @@ Log CSV Gather 사용자 안내
 1) Auth
    - Google 로그인 인증을 진행합니다.
    - Google 아이디/비밀번호를 이 프로그램 화면에 입력하지 않습니다.
-   - 인증이 끝나면 token.json은 runtime 폴더 아래에 자동 저장됩니다.
+   - 인증이 끝나면 token.json은 설정의 token_file 위치에 자동 저장됩니다.
+     기본 배포본은 secrets\production\uploader 또는 secrets\production\downloader 폴더입니다.
 
 2) Doctor
    - Drive 연결, 설정값, 로컬 폴더 준비 상태를 점검합니다.
@@ -213,8 +214,8 @@ Config Summary의 로컬 상태 초기화 버튼은 이 PC의 처리 이력만 �
 
 2) 기존 portable 폴더 전체를 별도 위치에 백업합니다. 특히 다음 폴더는 삭제하거나 빈 폴더로 덮어쓰지 않습니다.
    - configs: 실제 설정인 active.yaml 포함
-   - runtime: token.json, 처리 이력, 로그 포함
-   - secrets: OAuth 클라이언트 파일 포함
+   - runtime: 처리 이력, 로그 포함 (이전 버전에서 만든 token.json이 있을 수 있음)
+   - secrets: OAuth 클라이언트 파일과 역할별 token.json 포함. 새 PC 배포 시 token.json은 제외합니다.
    - python: portable Python 실행 환경
 
 3) 새 버전의 프로그램 파일을 기존 폴더에 반영하되 위 네 폴더는 보존합니다.

@@ -303,3 +303,38 @@ def test_ranc_profile_rejects_bom_wrong_header_and_invalid_utf8(tmp_path: Path) 
 
     assert [candidate.log_type for candidate in report.candidates] == ["X"]
     assert report.invalid_content == 2
+
+
+def test_ranc_profile_accepts_sn_header_written_by_current_inspector(tmp_path: Path) -> None:
+    # 검사기(RANC_Auto_Inspector, 2026-09 이후)는 Input_Filename 대신 SN 컬럼을 쓴다.
+    now = datetime(2026, 8, 2, 0, 0, tzinfo=timezone.utc)
+    old = now - timedelta(minutes=10)
+    sn_header = RANC_HEADER.replace(b"Input_Filename", b"SN")
+
+    _write_file(tmp_path / "X" / "260731" / "260731_RANC_X.csv", sn_header, old)
+    _write_file(tmp_path / "Y" / "260731" / "260731_RANC_Y.csv", RANC_HEADER, old)
+    _write_file(
+        tmp_path / "Z" / "260731" / "260731_RANC_Z.csv",
+        b"Timestamp,SN,dBFS,Vrms,LSB,SENS,g,Judgement\r\n",
+        old,
+    )
+    _write_file(
+        tmp_path / "merged" / "260731" / "260731_RANC_XYZ.csv",
+        b"\xef\xbb\xbfSN,X_Timestamp\r\n",
+        old,
+    )
+    config = AppConfig(
+        role="uploader",
+        pc_id="ranc-pc-01",
+        drive_root_folder_id="drive-root-id",
+        state_dir=tmp_path / "state",
+        source_profile="ranc_daily",
+        source_root=tmp_path,
+        group_name="ANCR_Sensor",
+        machine_id="ranc-01",
+    )
+
+    report = scan_upload_report(config, now=now)
+
+    assert [candidate.log_type for candidate in report.candidates] == ["X", "Y"]
+    assert report.invalid_content == 1
