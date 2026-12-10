@@ -112,6 +112,27 @@ def tail_log_lines(config: AppConfig, lines: int = 100) -> list[str]:
     return log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-safe_lines:]
 
 
+def summary_action_result(
+    action: str,
+    summary: RunSummary,
+    started_at: str,
+    ended_at: str,
+    source: str = "manual",
+) -> ActionResult:
+    payload = {**_summary_result(summary), "source": source}
+    error = _result_error(payload)
+    return ActionResult(
+        action=action,
+        status="succeeded",
+        tone=_action_tone("succeeded", payload),
+        message=_action_message(action, "succeeded", payload, error),
+        payload=payload,
+        started_at=started_at,
+        ended_at=ended_at,
+        error=error,
+    )
+
+
 def record_action_result(config: AppConfig, job: Job) -> None:
     repo = StateRepository(config.state_dir / "state.sqlite")
     payload = dict(job.result or {})

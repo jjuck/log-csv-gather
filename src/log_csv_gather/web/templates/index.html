@@ -3,253 +3,316 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Log CSV Gather - Dashboard</title>
+    <title>로그 수집기 - {{ pc_id }}</title>
     <link rel="stylesheet" href="/static/app.css">
   </head>
-  <body data-role="{{ role }}" data-setup-required="{% if doctor_verification_required %}true{% else %}false{% endif %}">
-    <header class="topbar">
-      <div class="brand-row">
-        <strong class="brand">CSV Ops Console</strong>
-        <span class="divider"></span>
-        <span class="meta">PC {{ pc_id }}</span>
-        <span class="meta role" data-current-role>{{ role }}</span>
-        <span class="port">PORT: {{ port }}</span>
-      </div>
-      <div class="time-row">
-        <button type="button" class="btn secondary compact" data-setup-open>초기설정</button>
-        <span id="current-time">--:--:--</span>
+  <body data-role="{{ role }}" data-setup-required="{% if doctor_verification_required %}true{% else %}false{% endif %}" data-first-setup="{% if setup_required %}true{% else %}false{% endif %}">
+    <header class="appbar">
+      <div class="appbar-inner">
+        <div class="brand"><span class="brand-mark" aria-hidden="true"></span>로그 수집기</div>
+        <div class="pc-meta">
+          <span class="pc-name" data-context-pc-id>{{ pc_id }}</span>
+          <span class="role-badge" data-current-role>{% if role == "uploader" %}현장 PC · 업로드{% else %}관리 PC · 다운로드{% endif %}</span>
+        </div>
+        <nav class="tabs" role="tablist" aria-label="화면 전환">
+          <button type="button" class="tab" role="tab" data-tab="home" aria-selected="true">현황</button>
+          <button type="button" class="tab" role="tab" data-tab="admin" aria-selected="false">관리자</button>
+        </nav>
+        <button type="button" class="btn ghost" data-setup-open>설정</button>
       </div>
     </header>
 
-    <main class="dashboard">
-      <section class="left-stack">
-        <article class="panel">
-          <div class="panel-title">
-            <h2>System Status</h2>
-            <span class="panel-mark">health</span>
+    <main class="page" data-tab-panel="home">
+      <article class="card hero" data-hero data-tone="neutral" aria-live="polite">
+        <div class="hero-main">
+          <span class="hero-icon" aria-hidden="true"></span>
+          <div>
+            <h1 class="hero-title" data-hero-title>상태를 확인하고 있습니다</h1>
+            <p class="hero-detail" data-hero-detail>잠시만 기다려 주세요.</p>
           </div>
-          <dl class="status-list">
-            <div>
-              <dt>Auth</dt>
-              <dd><span class="chip gray" data-health="auth"><span></span>대기</span></dd>
-            </div>
-            <div>
-              <dt>Doctor</dt>
-              <dd><span class="chip gray" data-health="doctor"><span></span>대기</span></dd>
-            </div>
-            <div>
-              <dt>Upload</dt>
-              <dd class="count-line" data-upload-counts>none</dd>
-            </div>
-            <div>
-              <dt>Download</dt>
-              <dd class="count-line" data-download-counts>none</dd>
-            </div>
-            <div class="path-row">
-              <dt>SQLite DB</dt>
-              <dd><code>{{ state_dir }}\state.sqlite</code></dd>
-            </div>
-          </dl>
-        </article>
+        </div>
+        <div class="hero-actions">
+          {% if role == "uploader" %}
+          <button type="button" class="btn primary lg" data-action="upload-once">지금 업로드</button>
+          {% else %}
+          <button type="button" class="btn primary lg" data-action="download-once">지금 받아오기</button>
+          {% endif %}
+        </div>
+        <div class="job hidden" data-job>
+          <div class="job-head">
+            <span data-job-summary>작업 준비 중</span>
+            <span data-job-progress-text></span>
+          </div>
+          <div class="progress"><div class="progress-bar" data-job-progress-bar></div></div>
+          <div class="job-counts" data-job-counts></div>
+        </div>
+      </article>
 
-        <article class="panel">
-          <div class="panel-title">
-            <h2>Scheduler</h2>
-            <span class="job-state" data-scheduler-state>조회 중</span>
-          </div>
-          <dl class="status-list">
-            <div>
-              <dt>등록</dt>
-              <dd><span class="chip gray" data-scheduler-registered><span></span>조회 중</span></dd>
-            </div>
-            <div>
-              <dt>활성</dt>
-              <dd><span class="chip gray" data-scheduler-enabled><span></span>{% if scheduler_enabled %}켜짐{% else %}꺼짐{% endif %}</span></dd>
-            </div>
-            <div>
-              <dt>간격</dt>
-              <dd class="scheduler-edit">
-                <input type="number" min="1" max="23" step="1" value="{{ scheduler_interval_hours }}" data-scheduler-interval>
-                <span>시간</span>
-              </dd>
-            </div>
-            <div class="path-row">
-              <dt>작업 이름</dt>
-              <dd><code data-scheduler-task-name>{{ task_name }}</code></dd>
-            </div>
-            <div class="path-row">
-              <dt>실행 명령</dt>
-              <dd><code data-scheduler-command>-</code></dd>
-            </div>
-          </dl>
-          <div class="scheduler-actions">
-            <button type="button" class="btn primary" data-scheduler-register>등록/갱신</button>
-            <button type="button" class="btn secondary" data-scheduler-enable>활성</button>
-            <button type="button" class="btn secondary" data-scheduler-disable>비활성</button>
-            <button type="button" class="btn danger" data-scheduler-unregister>등록해제</button>
-          </div>
-        </article>
-      </section>
-
-      <section class="center-stack">
-        <article class="actions-panel">
-          <button type="button" class="btn primary action-btn" data-action="auth">Auth <span class="action-dot gray" data-action-status="auth"></span></button>
-          <button type="button" class="btn primary action-btn" data-action="doctor">Doctor <span class="action-dot gray" data-action-status="doctor"></span></button>
-          <span class="button-divider"></span>
-          <button type="button" class="btn secondary action-btn" data-action="upload-once" {% if role != "uploader" %}disabled{% endif %}>Upload Once <span class="action-dot gray" data-action-status="upload-once"></span></button>
-          <button type="button" class="btn secondary action-btn" data-action="upload-dry-run" {% if role != "uploader" %}disabled{% endif %}>Upload Dry-run <span class="action-dot gray" data-action-status="upload-dry-run"></span></button>
-          <button type="button" class="btn secondary action-btn" data-action="download-once" {% if role != "downloader" %}disabled{% endif %}>Download Once <span class="action-dot gray" data-action-status="download-once"></span></button>
-          <button type="button" class="btn secondary action-btn" data-action="download-dry-run" {% if role != "downloader" %}disabled{% endif %}>Download Dry-run <span class="action-dot gray" data-action-status="download-dry-run"></span></button>
-          <button type="button" class="btn icon" data-refresh-status aria-label="refresh">Refresh</button>
-        </article>
-
-        <article class="panel feed-panel">
-          <div class="panel-title">
-            <h2>Current Job Feed</h2>
-            <span class="job-state" data-job-state>idle</span>
-          </div>
-          <div class="feed-body">
-            <div class="job-summary" data-job-summary>실행 중인 작업이 없습니다.</div>
-            <div class="job-progress">
-              <div class="job-progress-track">
-                <div class="job-progress-bar" data-job-progress-bar></div>
-              </div>
-              <div class="job-progress-meta">
-                <span data-job-progress-text>0 / 0</span>
-                <span data-job-counts>success=0 skipped=0 failed=0 conflict=0</span>
-              </div>
-            </div>
-            <div class="feed-lines" data-feed></div>
-            <h3>Conflict / Failed</h3>
-            <table>
-              <thead>
-                <tr>
-                  <th>Path</th>
-                  <th>Status</th>
-                  <th>Reason</th>
-                </tr>
-              </thead>
-              <tbody data-conflict-list>
-                <tr>
-                  <td colspan="3" class="muted">조회된 conflict/failed 항목이 없습니다.</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </article>
-      </section>
-
-      <section class="right-stack">
-        <article class="panel">
-          <div class="panel-title">
-            <h2>Config Summary</h2>
-            <span class="panel-mark">settings</span>
-          </div>
-          <div class="config-block">
-            <h3>PC Role</h3>
-            <dl>
-              <div><dt>현재 역할:</dt><dd><strong data-active-role>{{ role }}</strong></dd></div>
-              <div><dt>active.yaml:</dt><dd><span data-active-exists>{% if active_config_exists %}사용 중{% else %}없음{% endif %}</span></dd></div>
-            </dl>
-            <div class="config-actions">
-              <button type="button" class="btn danger" data-active-reset>설정 초기화</button>
-              <button type="button" class="btn danger" data-state-reset>로컬 상태 초기화</button>
-            </div>
-          </div>
-          <div class="config-block">
-            <h3>Read Only Context</h3>
-            <dl>
-              <div><dt>role:</dt><dd data-context-role>{{ role }}</dd></div>
-              <div><dt>pc_id:</dt><dd data-context-pc-id>{{ pc_id }}</dd></div>
-              <div><dt>config:</dt><dd><code data-config-path>{{ config_path }}</code></dd></div>
-              <div><dt>Drive root:</dt><dd><code data-drive-root>{{ drive_root_folder_id }}</code></dd></div>
-              <div><dt>source profile:</dt><dd data-source-profile>{{ source_profile }}</dd></div>
-              <div><dt>source:</dt><dd><code data-source-root>{{ source_root }}</code></dd></div>
-              <div><dt>download:</dt><dd><code data-download-root>{{ download_root }}</code></dd></div>
-              <div><dt>group:</dt><dd data-group-name>{{ group_name }}</dd></div>
-              <div><dt>machine:</dt><dd data-machine-id>{{ machine_id }}</dd></div>
-            </dl>
-          </div>
-          <div class="config-block">
-            <h3>Runtime Settings</h3>
-            <label class="toggle-row">
-              <span>브라우저 자동 열기</span>
-              <input type="checkbox" {% if request.app.state.config.web.open_browser %}checked{% endif %} disabled>
+      <section class="tiles" aria-label="요약">
+        <div class="tile">
+          <div class="tile-label">마지막 실행</div>
+          <div class="tile-value" data-last-run>-</div>
+          <div class="tile-sub" data-last-run-detail>아직 실행 기록이 없습니다</div>
+        </div>
+        <div class="tile">
+          <div class="tile-label">자동 실행</div>
+          <div class="auto-row">
+            <label class="switch">
+              <input type="checkbox" data-auto-toggle {% if scheduler_enabled %}checked{% endif %}>
+              <span class="switch-track" aria-hidden="true"></span>
+              <span data-auto-label>{% if scheduler_enabled %}켜짐{% else %}꺼짐{% endif %}</span>
             </label>
-            <label class="toggle-row">
-              <span>웹 서버</span>
-              <code>{{ host }}:{{ port }}</code>
-            </label>
+            <select data-scheduler-interval aria-label="자동 실행 간격">
+              {% for hours in [1, 2, 3, 4, 6, 8, 12] %}
+              <option value="{{ hours }}" {% if hours == scheduler_interval_hours %}selected{% endif %}>{{ hours }}시간마다</option>
+              {% endfor %}
+              {% if scheduler_interval_hours not in [1, 2, 3, 4, 6, 8, 12] %}
+              <option value="{{ scheduler_interval_hours }}" selected>{{ scheduler_interval_hours }}시간마다</option>
+              {% endif %}
+            </select>
           </div>
-        </article>
+          <div class="tile-sub" data-next-run>예약 상태 확인 중</div>
+        </div>
+        <div class="tile">
+          <div class="tile-label">{% if role == "uploader" %}업로드한 파일{% else %}받은 파일{% endif %}</div>
+          <div class="tile-value" data-done-count>-</div>
+          <div class="tile-sub">누적 · 같은 파일은 다시 보내지 않음</div>
+        </div>
+        <div class="tile">
+          <div class="tile-label">확인 필요</div>
+          <div class="tile-value" data-issue-count>-</div>
+          <div class="tile-sub" data-issue-sub>충돌·실패 항목</div>
+        </div>
       </section>
+
+      <article class="card" data-issues-card hidden>
+        <div class="card-head">
+          <h2>확인이 필요한 항목</h2>
+          <span class="hint">자동으로 덮어쓰지 않고 보류한 파일입니다. 내용을 확인한 뒤 담당자에게 알려 주세요.</span>
+        </div>
+        <ul class="issue-list" data-issue-list></ul>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <h2>날짜별 수집 현황</h2>
+          <span class="hint">{% if role == "uploader" %}이 PC의 검사 로그{% else %}받아 온 하루치 로그{% endif %} · 하루 24시간 중 검사 기록이 있는 시간대</span>
+          <div class="legend spacer">
+            <span><i aria-hidden="true"></i>검사 기록</span>
+            <span><i class="gap" aria-hidden="true"></i>2시간 이상 공백</span>
+          </div>
+          <select class="days-select" data-collection-days aria-label="표시 기간">
+            <option value="7">최근 7일</option>
+            <option value="14" selected>최근 14일</option>
+            <option value="30">최근 30일</option>
+          </select>
+        </div>
+        <div class="coverage" data-collection>
+          <div class="empty">불러오는 중…</div>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <h2>최근 실행</h2>
+          <span class="hint">직접 실행한 작업과 자동 실행 결과</span>
+        </div>
+        <ul class="history" data-history>
+          <li><span></span><span class="muted">기록을 불러오는 중…</span></li>
+        </ul>
+      </article>
     </main>
 
-    <section class="log-panel">
-      <div class="log-title">app.log (tailing)</div>
-      <pre data-log-tail>[local] log tail is loading...</pre>
-    </section>
+    <main class="page" data-tab-panel="admin" hidden>
+      <div class="grid-2">
+        <article class="card">
+          <div class="card-head"><h2>점검 도구</h2></div>
+          <div class="tool-list">
+            <div class="tool">
+              <strong><span class="action-dot" data-action-status="doctor"></span>연결 점검</strong>
+              <p data-action-message="doctor">설정, 폴더, Google Drive 연결을 한 번에 확인합니다.</p>
+              <button type="button" class="btn" data-action="doctor">점검</button>
+            </div>
+            <div class="tool">
+              <strong><span class="action-dot" data-action-status="auth"></span>Google 로그인</strong>
+              <p data-action-message="auth">로그인이 만료됐을 때 다시 인증합니다.</p>
+              <button type="button" class="btn" data-action="auth">로그인</button>
+            </div>
+            {% if role == "uploader" %}
+            <div class="tool">
+              <strong><span class="action-dot" data-action-status="upload-dry-run"></span>업로드 미리보기</strong>
+              <p data-action-message="upload-dry-run">실제로 올리지 않고, 올릴 파일만 셉니다.</p>
+              <button type="button" class="btn" data-action="upload-dry-run">미리보기</button>
+            </div>
+            {% else %}
+            <div class="tool">
+              <strong><span class="action-dot" data-action-status="download-dry-run"></span>다운로드 미리보기</strong>
+              <p data-action-message="download-dry-run">실제로 받지 않고, 받을 파일만 셉니다.</p>
+              <button type="button" class="btn" data-action="download-dry-run">미리보기</button>
+            </div>
+            {% endif %}
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head"><h2>자동 실행(작업 스케줄러)</h2><span class="hint spacer" data-scheduler-state>확인 중</span></div>
+          <dl class="kv">
+            <dt>등록</dt><dd data-scheduler-registered>확인 중</dd>
+            <dt>최근 결과</dt><dd data-scheduler-last-result>-</dd>
+            <dt>작업 이름</dt><dd><code data-scheduler-task-name>{{ task_name }}</code></dd>
+            <dt>실행 명령</dt><dd><code data-scheduler-command>-</code></dd>
+          </dl>
+          <div class="btn-row">
+            <button type="button" class="btn" data-scheduler-register>다시 등록</button>
+            <button type="button" class="btn danger" data-scheduler-unregister>등록 해제</button>
+          </div>
+        </article>
+
+        <article class="card">
+          <div class="card-head"><h2>이 PC 설정</h2><button type="button" class="btn sm spacer" data-setup-edit>설정 변경</button></div>
+          <dl class="kv">
+            <dt>역할</dt><dd data-active-role>{% if role == "uploader" %}현장 PC 업로드{% else %}관리 PC 다운로드{% endif %}</dd>
+            {% if role == "uploader" %}
+            <dt>로그 종류</dt><dd data-source-profile>{{ source_profile }}</dd>
+            <dt>검사기 이름</dt><dd data-machine-id>{{ machine_id }}</dd>
+            <dt>그룹</dt><dd data-group-name>{{ group_name }}</dd>
+            <dt>로그 폴더</dt><dd><code data-source-root>{{ source_root }}</code></dd>
+            {% else %}
+            <dt>저장 폴더</dt><dd><code data-download-root>{{ download_root }}</code></dd>
+            {% endif %}
+            <dt>Drive 폴더 ID</dt><dd><code data-drive-root>{{ drive_root_folder_id }}</code></dd>
+            <dt>설정 파일</dt><dd><code data-config-path>{{ config_path }}</code></dd>
+            <dt>처리 기록</dt><dd><code>{{ state_dir }}\state.sqlite</code></dd>
+            <dt>웹 주소</dt><dd><code>{{ url }}</code></dd>
+          </dl>
+        </article>
+
+        <article class="card danger-zone">
+          <div class="card-head"><h2>초기화</h2></div>
+          <p>문제가 생겼을 때 담당자 안내에 따라 사용하세요. 원본 로그와 Google Drive 파일은 지우지 않습니다.</p>
+          <div class="btn-row">
+            <button type="button" class="btn danger" data-state-reset>처리 기록 초기화</button>
+            <button type="button" class="btn danger" data-active-reset>설정 초기화</button>
+          </div>
+        </article>
+      </div>
+
+      <article class="card">
+        <div class="card-head"><h2>작업 진행 기록</h2><span class="hint">이 화면에서 실행한 작업의 단계별 메시지</span></div>
+        <div class="feed-lines" data-feed>아직 기록이 없습니다.</div>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <h2>프로그램 로그</h2>
+          <span class="hint">app.log 마지막 120줄</span>
+          <button type="button" class="btn sm spacer" data-refresh-status>새로고침</button>
+        </div>
+        <pre class="log-tail" data-log-tail>불러오는 중…</pre>
+      </article>
+    </main>
+
+    <div class="toast" data-toast role="status" aria-live="polite"></div>
 
     <div class="modal-backdrop hidden" data-setup-modal>
       <section class="setup-modal" role="dialog" aria-modal="true" aria-labelledby="setup-title">
-        <form data-setup-form>
-          <div class="modal-title">
+        <form data-setup-form novalidate>
+          <div class="modal-head">
             <h2 id="setup-title">초기설정</h2>
-            <button type="button" class="btn icon compact" data-setup-close aria-label="close">×</button>
+            <button type="button" class="btn ghost sm" data-setup-close aria-label="닫기">×</button>
           </div>
+          <ol class="steps" data-steps>
+            <li data-step-indicator="1"><b>1</b>역할</li>
+            <li data-step-indicator="2"><b>2</b>연결 정보</li>
+            <li data-step-indicator="3"><b>3</b>확인</li>
+          </ol>
 
-          <div class="setup-grid">
-            <label>
-              <span>역할</span>
-              <select data-setup-role name="role">
-                <option value="uploader" {% if role == "uploader" %}selected{% endif %}>현장 PC 업로드</option>
-                <option value="downloader" {% if role == "downloader" %}selected{% endif %}>관리 PC 다운로드</option>
-              </select>
-            </label>
-            <label>
-              <span>PC 이름</span>
-              <input type="text" name="pc_id" value="{{ pc_id }}" data-setup-pc-id>
-            </label>
-            <label class="wide">
-              <span>Drive root folder id</span>
-              <input type="text" name="drive_root_folder_id" value="{{ drive_root_folder_id }}" data-setup-drive-root>
-            </label>
-
-            <div class="role-panel wide" data-setup-role-panel="uploader">
-              <label>
-                <span>로그 종류</span>
-                <select name="source_profile" data-setup-source-profile>
-                  <option value="legacy_summary" {% if source_profile == "legacy_summary" %}selected{% endif %}>기존 성능검사기</option>
-                  <option value="current_mes_daily" {% if source_profile == "current_mes_daily" %}selected{% endif %}>Current MES</option>
-                  <option value="ranc_daily" {% if source_profile == "ranc_daily" %}selected{% endif %}>RANC Auto Inspector</option>
-                </select>
+          <div class="step-body" data-step="1">
+            <p class="step-lead">이 PC가 하는 일을 골라 주세요.</p>
+            <div class="role-cards">
+              <label class="role-card">
+                <input type="radio" name="role" value="uploader" data-setup-role {% if role == "uploader" %}checked{% endif %}>
+                <strong>현장 PC · 업로드</strong>
+                <span>검사기 옆 PC입니다. 검사 로그를 Google Drive로 보냅니다.</span>
               </label>
-              <label>
-                <span>검사기명</span>
-                <input type="text" name="machine_id" value="{{ machine_id if machine_id != '-' else '성능검사기_1' }}" data-setup-machine-id>
-              </label>
-              <label class="path-picker">
-                <span>로그 폴더 위치</span>
-                <input type="text" name="source_root" value="{{ source_root if source_root != '-' else 'E:\\' }}" data-setup-source-root>
-                <button type="button" class="btn secondary" data-folder-open="source_root">찾아보기</button>
-              </label>
-            </div>
-
-            <div class="role-panel wide" data-setup-role-panel="downloader">
-              <label class="path-picker">
-                <span>다운로드 저장 폴더</span>
-                <input type="text" name="download_root" value="{{ download_root if download_root != '-' else '../runtime/downloads' }}" data-setup-download-root>
-                <button type="button" class="btn secondary" data-folder-open="download_root">찾아보기</button>
+              <label class="role-card">
+                <input type="radio" name="role" value="downloader" data-setup-role {% if role == "downloader" %}checked{% endif %}>
+                <strong>관리 PC · 다운로드</strong>
+                <span>사무실 PC입니다. Drive의 로그를 받아 날짜별로 합칩니다.</span>
               </label>
             </div>
           </div>
 
-          <div class="validation-box" data-path-validation>경로 검증 대기</div>
+          <div class="step-body hidden" data-step="2">
+            <div class="field-row">
+              <label class="field">
+                <span>PC 이름</span>
+                <input type="text" name="pc_id" value="{{ pc_id }}" data-setup-pc-id autocomplete="off">
+                <small>다른 PC와 겹치지 않는 이름</small>
+              </label>
+              <label class="field">
+                <span>Drive 폴더 ID</span>
+                <input type="text" name="drive_root_folder_id" value="{{ drive_root_folder_id }}" data-setup-drive-root autocomplete="off">
+                <small>Drive 폴더 주소에서 folders/ 뒤의 문자열</small>
+              </label>
+            </div>
+
+            <div class="hidden" data-setup-role-panel="uploader">
+              <div class="step-body" style="padding:0">
+                <div class="field-row">
+                  <label class="field">
+                    <span>로그 종류</span>
+                    <select name="source_profile" data-setup-source-profile>
+                      <option value="legacy_summary" {% if source_profile == "legacy_summary" %}selected{% endif %}>기존 성능검사기</option>
+                      <option value="current_mes_daily" {% if source_profile == "current_mes_daily" %}selected{% endif %}>Current MES</option>
+                      <option value="ranc_daily" {% if source_profile == "ranc_daily" %}selected{% endif %}>RANC 자동 검사기</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>검사기 이름</span>
+                    <input type="text" name="machine_id" value="{{ machine_id if machine_id != '-' else '성능검사기_1' }}" data-setup-machine-id autocomplete="off">
+                  </label>
+                </div>
+                <label class="field">
+                  <span>로그 폴더</span>
+                  <div class="path-input">
+                    <input type="text" name="source_root" value="{{ source_root if source_root != '-' else 'E:\\' }}" data-setup-source-root autocomplete="off">
+                    <button type="button" class="btn" data-folder-open="source_root">찾아보기</button>
+                  </div>
+                </label>
+              </div>
+            </div>
+
+            <div class="hidden" data-setup-role-panel="downloader">
+              <label class="field">
+                <span>저장 폴더</span>
+                <div class="path-input">
+                  <input type="text" name="download_root" value="{{ download_root if download_root != '-' else '../runtime/downloads' }}" data-setup-download-root autocomplete="off">
+                  <button type="button" class="btn" data-folder-open="download_root">찾아보기</button>
+                </div>
+              </label>
+            </div>
+
+            <div class="validation" data-path-validation>폴더를 확인하는 중입니다.</div>
+          </div>
+
+          <div class="step-body hidden" data-step="3">
+            <p class="step-lead">아래 내용으로 저장합니다. 저장하면 기존 자동 실행 예약은 해제되므로, 저장 후 다시 켜 주세요.</p>
+            <dl class="review" data-setup-review></dl>
+          </div>
+
+          <div class="step-body hidden" data-step="done">
+            <div class="done-panel">
+              <span class="done-check" aria-hidden="true"></span>
+              <h3>저장했습니다</h3>
+              <p class="step-lead">이제 연결 점검으로 설정이 맞는지 확인하고, 자동 실행을 켜 주세요.</p>
+            </div>
+          </div>
 
           <div class="folder-browser hidden" data-folder-browser>
             <div class="folder-browser-head">
               <strong>폴더 선택</strong>
-              <button type="button" class="btn secondary compact" data-folder-browser-close>닫기</button>
+              <button type="button" class="btn sm" data-folder-browser-close>닫기</button>
             </div>
             <div class="drive-list" data-folder-drives></div>
             <div class="folder-path"><code data-folder-current>-</code></div>
@@ -260,18 +323,17 @@
           </div>
 
           <div class="modal-actions">
-            <span class="muted" data-setup-message></span>
-            <button type="button" class="btn secondary" data-setup-close>취소</button>
-            <button type="submit" class="btn primary">저장</button>
+            <span class="message" data-setup-message></span>
+            <button type="button" class="btn" data-step-prev>이전</button>
+            <button type="button" class="btn primary" data-step-next>다음</button>
+            <button type="submit" class="btn primary hidden" data-setup-save>저장</button>
+            <button type="button" class="btn hidden" data-setup-close-done>닫기</button>
+            <button type="button" class="btn primary hidden" data-setup-doctor>연결 점검 실행</button>
           </div>
         </form>
       </section>
     </div>
 
-    <footer class="footer">
-      <span>Log CSV Gather local dashboard</span>
-      <span>{{ url }}</span>
-    </footer>
     <script src="/static/app.js"></script>
   </body>
 </html>

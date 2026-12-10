@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
+from datetime import datetime, timezone
 
 from log_csv_gather.config import AppConfig, ConfigError, load_config
 from log_csv_gather.drive import GoogleDriveAdapter
@@ -9,7 +11,7 @@ from log_csv_gather.logging_utils import configure_logging
 from log_csv_gather.operation_lock import OperationFileLock, OperationLockUnavailable
 from log_csv_gather.state import StateRepository
 from log_csv_gather.status import render_status
-from log_csv_gather.workflows import run_doctor, run_download, run_download_dry_run, run_upload, run_upload_dry_run
+from log_csv_gather.workflows import RunSummary, run_doctor, run_download, run_download_dry_run, run_upload, run_upload_dry_run
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -58,7 +60,9 @@ def _run_locked_command(args: argparse.Namespace, config: AppConfig, parser: arg
         print(result.as_line())
         return 0 if result.ok else 2
     if args.command == "upload":
+        started_at = _now_iso()
         summary = run_upload(config, drive, repo, progress_callback=_print_progress, progress_every=config.progress_every)
+        _record_cli_run(repo, "upload-once", summary, started_at)
         print(_summary_line("upload", summary))
         return 0 if summary.failed_count == 0 and summary.conflict_count == 0 else 2
     if args.command == "download":
@@ -72,10 +76,26 @@ def _run_locked_command(args: argparse.Namespace, config: AppConfig, parser: arg
             )
             print(_summary_line("download dry-run", summary))
             return 0 if summary.failed_count == 0 and summary.conflict_count == 0 else 2
+        started_at = _now_iso()
         summary = run_download(config, drive, repo, progress_callback=_print_progress, progress_every=config.progress_every)
+        _record_cli_run(repo, "download-once", summary, started_at)
         print(_summary_line("download", summary))
         return 0 if summary.failed_count == 0 and summary.conflict_count == 0 else 2
     parser.error(f"unknown command: {args.command}")
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _record_cli_run(repo: StateRepository, action: str, summary: RunSummary, started_at: str) -> None:
+    """예약 작업(스케줄러)으로 실행된 결과도 대시보드의 "마지막 실행"에 보이도록 기록한다."""
+    try:
+        from log_csv_gather.web.actions import summary_action_result
+
+        repo.upsert_action_result(summary_action_result(action, summary, started_at, _now_iso(), source="scheduler"))
+    except Exception:  # 기록 실패가 업로드/다운로드 결과를 바꾸면 안 된다.
+        logging.getLogger(__name__).warning("failed to record %s result for dashboard", action, exc_info=True)
 
 
 def build_parser() -> argparse.ArgumentParser:

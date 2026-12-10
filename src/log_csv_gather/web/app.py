@@ -13,6 +13,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 from log_csv_gather.active_config import ActiveConfigError, ActiveConfigManager
+from log_csv_gather.collection import DEFAULT_GAP_MINUTES, MAX_DAYS, collection_overview
 from log_csv_gather.config import AppConfig, ConfigError, update_scheduler_settings
 from log_csv_gather.operation_lock import OperationFileLock, OperationLockUnavailable
 from log_csv_gather.scanner import CURRENT_MES_LOG_TYPES, RANC_LOG_TYPES
@@ -355,6 +356,13 @@ def create_app(
             with acquire_process_lock("reset local state"):
                 state_db = current_config().state_dir / "state.sqlite"
                 return await run_blocking(reset_state_database, state_db)
+
+    @app.get("/api/collection")
+    async def get_collection(
+        days: int = Query(14, ge=1, le=MAX_DAYS),
+        gap_minutes: int = Query(DEFAULT_GAP_MINUTES, ge=10, le=24 * 60),
+    ) -> dict[str, object]:
+        return await run_blocking(collection_overview, current_config(), days, gap_minutes)
 
     @app.get("/api/logs/tail")
     async def get_log_tail(lines: int = Query(100, ge=1, le=1000)) -> dict[str, object]:
