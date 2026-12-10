@@ -11,6 +11,7 @@ from typing import Callable, Sequence
 from log_csv_gather.config import AppConfig
 
 MAX_INTERVAL_MINUTES = 1439
+MAX_TASK_RUN_LENGTH = 261
 
 
 class SchedulerError(RuntimeError):
@@ -78,17 +79,43 @@ def default_task_name(config: AppConfig) -> str:
 
 def build_task_command(config: AppConfig, config_path: str | Path, app_dir: str | Path | None = None) -> TaskCommand:
     root = Path(app_dir) if app_dir is not None else Path.cwd()
+    cli_command = "upload" if config.role == "uploader" else "download"
+    resolved_config_path = str(Path(config_path).resolve())
+
+    # 콘솔 창이 현장 검사 프로그램 위로 뜨지 않도록 창 없는 pythonw.exe를 우선 사용한다.
+    # run.bat이 설정하던 PYTHONUTF8/PYTHONNOUSERSITE는 -X utf8 / -s 옵션으로 대신한다.
+    windowless_python = _find_windowless_python(root)
+    if windowless_python is not None:
+        windowless_command = TaskCommand(
+            executable=windowless_python,
+            arguments=["-X", "utf8", "-s", "-m", "log_csv_gather", cli_command, "--config", resolved_config_path],
+        )
+        # schtasks /TR은 261자까지만 받는다. 설치 경로가 너무 길면 기존 run.bat 방식으로 물러선다.
+        if len(windowless_command.as_task_run()) <= MAX_TASK_RUN_LENGTH:
+            return windowless_command
+
     run_bat = root / "run.bat"
     action = "upload-once" if config.role == "uploader" else "download-once"
-    resolved_config_path = str(Path(config_path).resolve())
     if run_bat.exists():
         return TaskCommand(executable=run_bat.resolve(), arguments=[action, resolved_config_path])
 
-    cli_command = "upload" if config.role == "uploader" else "download"
     return TaskCommand(
         executable=Path(sys.executable).resolve(),
         arguments=["-m", "log_csv_gather", cli_command, "--config", resolved_config_path],
     )
+
+
+def _find_windowless_python(root: Path) -> Path | None:
+    """run.bat과 같은 순서(portable python → .venv)로 찾고, 없으면 현재 인터프리터 옆의 pythonw.exe를 쓴다."""
+    candidates = [
+        root / "python" / "pythonw.exe",
+        root / ".venv" / "Scripts" / "pythonw.exe",
+        Path(sys.executable).with_name("pythonw.exe"),
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
 
 
 class WindowsTaskScheduler:
