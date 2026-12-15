@@ -29,6 +29,7 @@ from log_csv_gather.web.actions import (
     tail_log_lines,
 )
 from log_csv_gather.web.jobs import JobAlreadyRunning, JobManager
+from log_csv_gather.web.folder_picker import FolderPickerBusy, FolderPickerUnavailable, pick_folder
 from log_csv_gather.web.local_browser import list_drives, list_folders, validate_local_path
 from log_csv_gather.web.runtime import build_url
 
@@ -47,6 +48,17 @@ class SchedulerRequest(BaseModel):
 
 class RoleSwitchRequest(BaseModel):
     role: str
+
+
+class PickFolderRequest(BaseModel):
+    target: str = "source_root"
+    initial: str | None = None
+
+
+PICK_FOLDER_TITLES = {
+    "source_root": "검사 로그 폴더 선택",
+    "download_root": "받은 로그를 저장할 폴더 선택",
+}
 
 
 class PathValidationRequest(BaseModel):
@@ -132,11 +144,13 @@ def create_app(
     job_manager: JobManager | None = None,
     action_runner: ActionRunner | None = None,
     scheduler_service_factory: Callable[[AppConfig], WindowsTaskScheduler] | None = None,
+    folder_picker: Callable[[str, str | None], str | None] | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Log CSV Gather Local Dashboard", docs_url=None, redoc_url=None)
     app.state.config = config
     app.state.config_path = Path(config_path)
     app.state.port = port
+    app.state.folder_picker = folder_picker or pick_folder
     app.state.job_manager = job_manager or JobManager()
     app.state.action_runner = action_runner or DefaultActionRunner(config, Path(config_path))
     app.state.scheduler_service_factory = scheduler_service_factory or (
@@ -384,6 +398,18 @@ def create_app(
     @app.get("/api/local/folders")
     async def get_local_folders(path: str = Query(..., min_length=1)) -> dict[str, object]:
         return list_folders(path)
+
+    @app.post("/api/local/pick-folder")
+    async def pick_local_folder(payload: PickFolderRequest) -> dict[str, object]:
+        """윈도우 폴더 선택 창을 띄운다. 창을 띄울 수 없으면 supported=false로 알려 웹 폴더 탐색기를 쓰게 한다."""
+        title = PICK_FOLDER_TITLES.get(payload.target, "폴더 선택")
+        try:
+            path = await run_blocking(app.state.folder_picker, title, payload.initial)
+        except FolderPickerBusy as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except FolderPickerUnavailable as exc:
+            return {"supported": False, "path": None, "message": str(exc)}
+        return {"supported": True, "path": path, "cancelled": path is None}
 
     @app.post("/api/local/validate-path")
     async def validate_path(payload: PathValidationRequest) -> dict[str, object]:
