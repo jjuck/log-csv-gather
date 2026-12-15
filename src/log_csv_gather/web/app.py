@@ -17,7 +17,7 @@ from log_csv_gather.field_status import field_status_overview
 from log_csv_gather.collection import DEFAULT_GAP_MINUTES, MAX_DAYS, collection_overview
 from log_csv_gather.config import AppConfig, ConfigError, update_scheduler_settings
 from log_csv_gather.operation_lock import OperationFileLock, OperationLockUnavailable
-from log_csv_gather.scanner import CURRENT_MES_LOG_TYPES, RANC_LOG_TYPES
+from log_csv_gather.scanner import CURRENT_MES_LOG_TYPES, RANC_LOG_TYPES, RANC_SOURCE_FOLDERS
 from log_csv_gather.scheduler import ScheduledTaskStatus, SchedulerError, WindowsTaskScheduler
 from log_csv_gather.state import reset_state_database
 from log_csv_gather.web.actions import (
@@ -80,7 +80,7 @@ def _validate_setup_path(
 
     expected_by_profile = {
         "current_mes_daily": list(CURRENT_MES_LOG_TYPES),
-        "ranc_daily": list(RANC_LOG_TYPES),
+        "ranc_daily": [RANC_SOURCE_FOLDERS.get(log_type, log_type) for log_type in RANC_LOG_TYPES],
     }
     root = Path(path).expanduser().resolve(strict=False)
     if source_profile not in expected_by_profile:

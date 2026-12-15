@@ -22,7 +22,12 @@ SUMMARY_MARKER = "总数据"
 DAILY_SOURCE_UTC_OFFSET = timedelta(hours=7)
 DAILY_SOURCE_TIMEZONE = timezone(DAILY_SOURCE_UTC_OFFSET, name="ICT")
 CURRENT_MES_LOG_TYPES = ("Digital", "Analog", "ANCRMIC", "ANCRSensor")
-RANC_LOG_TYPES = ("X", "Y", "Z")
+RANC_LOG_TYPES = ("X", "Y", "Z", "XYZ")
+# 로그 종류와 원본 폴더 이름이 다른 경우. RANC 검사기는 X/Y/Z를 SN 기준으로 묶은 파일을 merged 폴더에 쓴다.
+RANC_SOURCE_FOLDERS = {"XYZ": "merged"}
+# 원본 프로그램이 통째로 다시 쓰는 파생 파일. 덧붙기 규칙 대신, 내용이 바뀌면 Drive와 관리 PC 사본을 덮어쓴다.
+# (원본인 X/Y/Z는 계속 덧붙기 규칙으로 보호되므로, 이 파일은 언제든 다시 만들어질 수 있다.)
+REPLACEABLE_LOG_TYPES = frozenset({"XYZ"})
 PROFILE_LEGACY_FILENAMES = {
     "current_mes_daily": ("barcode_control_test.csv",),
     "ranc_daily": ("inspection_results.csv",),
@@ -123,7 +128,7 @@ def expected_source_folders(config: AppConfig) -> list[str]:
     if config.source_profile == "current_mes_daily":
         return list(CURRENT_MES_LOG_TYPES)
     if config.source_profile == "ranc_daily":
-        return list(RANC_LOG_TYPES)
+        return [RANC_SOURCE_FOLDERS.get(log_type, log_type) for log_type in RANC_LOG_TYPES]
     return sorted(
         source_folder
         for source_folder in config.log_type_mappings
@@ -281,7 +286,8 @@ def _scan_daily_profile(
     )
 
     for log_type in log_types:
-        root = config.source_root / log_type
+        source_folder = RANC_SOURCE_FOLDERS.get(log_type, log_type) if config.source_profile == "ranc_daily" else log_type
+        root = config.source_root / source_folder
         if not root.is_dir():
             continue
         for date_dir in sorted(path for path in root.iterdir() if path.is_dir()):
@@ -312,7 +318,7 @@ def _scan_daily_profile(
             if stat.st_mtime > stable_before:
                 unstable += 1
                 continue
-            if not _daily_csv_header_is_valid(csv_file, config.source_profile):
+            if not _daily_csv_header_is_valid(csv_file, config.source_profile, log_type):
                 invalid_content += 1
                 continue
 
@@ -349,20 +355,31 @@ def _scan_daily_profile(
     )
 
 
-def _daily_csv_header_is_valid(csv_file: Path, source_profile: str) -> bool:
+def ranc_merged_header() -> tuple[str, ...]:
+    """RANC 검사기의 merged/<날짜>/<날짜>_RANC_XYZ.csv 헤더: SN, X_Timestamp, X_dBFS, …, Z_Noise_Level."""
+    fields = [field for field in PROFILE_CSV_HEADERS["ranc_daily"] if field != "Input_Filename"]
+    return ("SN",) + tuple(f"{group}_{field}" for group in ("X", "Y", "Z") for field in fields)
+
+
+def _daily_csv_header_is_valid(csv_file: Path, source_profile: str, log_type: str | None = None) -> bool:
     expected_header = PROFILE_CSV_HEADERS[source_profile]
     encoding = PROFILE_CSV_ENCODINGS[source_profile]
+    is_merged = source_profile == "ranc_daily" and log_type == "XYZ"
+    if is_merged:
+        # 검사기가 utf-8-sig(BOM 포함)로 쓴다.
+        expected_header = ranc_merged_header()
+        encoding = "utf-8-sig"
     try:
         with csv_file.open("rb") as raw_file:
             has_utf8_bom = raw_file.read(len(codecs.BOM_UTF8)) == codecs.BOM_UTF8
-        if (source_profile == "current_mes_daily") != has_utf8_bom:
+        if (source_profile == "current_mes_daily" or is_merged) != has_utf8_bom:
             return False
         with csv_file.open("r", encoding=encoding, newline="") as text_file:
             header = next(csv.reader(text_file), None)
     except (OSError, UnicodeDecodeError, csv.Error):
         return False
     actual_header = tuple(header or ())
-    if source_profile == "ranc_daily":
+    if source_profile == "ranc_daily" and not is_merged:
         # 검사기 2026-09 이후 버전은 Input_Filename 컬럼을 SN으로 바꿔 쓴다. 두 형식 모두 받는다.
         sn_header = tuple("SN" if field == "Input_Filename" else field for field in expected_header)
         return actual_header in (expected_header, sn_header)

@@ -286,7 +286,7 @@ def test_validate_path_api_warns_for_empty_ranc_output_root(tmp_path: Path) -> N
     assert payload["status"] == "warning"
     assert payload["source_profile"] == "ranc_daily"
     assert payload["found"] == []
-    assert payload["missing"] == ["X", "Y", "Z"]
+    assert payload["missing"] == ["X", "Y", "Z", "merged"]
     assert payload["found_count"] == 0
 
 
