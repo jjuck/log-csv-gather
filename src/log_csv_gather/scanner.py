@@ -10,6 +10,13 @@ from pathlib import Path
 from log_csv_gather.config import AppConfig
 
 DATE_RE = re.compile(r"^\d{8}$")
+# 작업자가 로그가 커진 날짜 폴더를 "20261201 1", "20261202-1"처럼 이름 바꿔 나누므로, 앞 8자리가 날짜인 폴더를 모두 받는다.
+SPLIT_DATE_DIR_RE = re.compile(r"^(\d{8})(?!\d)")
+# 검사기 행 시각 형식: 2026/12/01 00:00:09 (구분자가 - 인 경우도 받는다)
+ROW_TIME_RE = re.compile(rb"^(\d{4})[/-](\d{2})[/-](\d{2}) (\d{2}):(\d{2}):(\d{2})")
+LEGACY_HEADER_PREFIX = b"Time,"
+FIRST_ROW_SCAN_BYTES = 256 * 1024
+FIRST_ROW_READ_STEP = 8 * 1024
 SHORT_DATE_RE = re.compile(r"^\d{6}$")
 SUMMARY_MARKER = "总数据"
 DAILY_SOURCE_UTC_OFFSET = timedelta(hours=7)
@@ -60,6 +67,7 @@ class UploadCandidate:
     target_date_yymmdd: str
     source_size: int
     source_mtime: float
+    chunk_start: str | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +78,39 @@ class UploadScanReport:
     invalid_name: int = 0
     invalid_content: int = 0
     legacy_ignored: int = 0
+    duplicate_chunks: int = 0
+
+
+def chunk_drive_filename(target_date_yymmdd: str, log_type: str, chunk_start: str | None) -> str:
+    """Drive 파일 이름. chunk_start(첫 행 시각 HHMMSS)가 있으면 조각 파일, 없으면 예전 하루 1파일 이름."""
+    if chunk_start:
+        return f"{target_date_yymmdd}_{log_type}_{chunk_start}.csv"
+    return f"{target_date_yymmdd}_{log_type}.csv"
+
+
+def read_first_row_time(csv_file: Path) -> tuple[str | None, bool]:
+    """(첫 데이터 행 시각 HHMMSS, 검사기 로그 형식 여부)를 돌려준다.
+
+    폴더 이름이 바뀌어도 첫 행 시각은 그대로이므로, 이 값을 조각 파일의 식별자로 쓴다.
+    """
+    # 매 실행마다 모든 날짜 파일을 여는 단계라, 앞부분만 조금씩 읽는다(첫 행은 보통 첫 수 KB 안에 있다).
+    head = b""
+    with csv_file.open("rb") as file:
+        while len(head) < FIRST_ROW_SCAN_BYTES:
+            block = file.read(FIRST_ROW_READ_STEP)
+            head += block
+            lines = head.splitlines()
+            looks_like_inspector_log = bool(lines) and lines[0].lstrip(codecs.BOM_UTF8).startswith(LEGACY_HEADER_PREFIX)
+            # 마지막 줄은 블록 경계에서 잘렸을 수 있으므로, 파일 끝이 아니면 완전한 줄만 본다.
+            complete = lines if not block or head.endswith((b"\n", b"\r")) else lines[:-1]
+            for line in complete:
+                match = ROW_TIME_RE.match(line)
+                if match:
+                    return b"".join(match.groups()[3:]).decode("ascii"), looks_like_inspector_log
+            if not block:
+                break
+    lines = head.splitlines()
+    return None, bool(lines) and lines[0].lstrip(codecs.BOM_UTF8).startswith(LEGACY_HEADER_PREFIX)
 
 
 def yyyymmdd_to_yymmdd(value: str) -> str:
@@ -144,16 +185,36 @@ def _scan_legacy_summary(config: AppConfig, *, stable_before: float) -> UploadSc
         if not root.is_dir():
             continue
         for date_dir in sorted(path for path in root.iterdir() if path.is_dir()):
-            if not DATE_RE.match(date_dir.name):
+            date_match = SPLIT_DATE_DIR_RE.match(date_dir.name)
+            source_date = date_match.group(1) if date_match else None
+            if source_date is not None:
+                try:
+                    datetime.strptime(source_date, "%Y%m%d")
+                except ValueError:
+                    source_date = None
+            if source_date is None:
                 invalid_name += sum(1 for path in date_dir.glob("*.csv") if path.is_file())
                 continue
-            target_date = yyyymmdd_to_yymmdd(date_dir.name)
+            target_date = yyyymmdd_to_yymmdd(source_date)
             for csv_file in sorted(date_dir.glob("*.csv")):
                 if SUMMARY_MARKER not in csv_file.name:
                     continue
                 stat = csv_file.stat()
                 if stat.st_mtime > stable_before:
                     unstable += 1
+                    continue
+                try:
+                    chunk_start, looks_like_inspector_log = read_first_row_time(csv_file)
+                except OSError:
+                    unstable += 1
+                    continue
+                if chunk_start is None and looks_like_inspector_log:
+                    # 헤더만 있고 아직 검사 행이 없는 파일: 첫 행이 생길 때까지 기다린다.
+                    unstable += 1
+                    continue
+                if chunk_start is None and date_dir.name != source_date:
+                    # 형식을 알 수 없는 파일은 예전처럼 원래 날짜 폴더 것만 올린다.
+                    invalid_name += 1
                     continue
                 drive_path = "/".join(
                     [
@@ -162,7 +223,7 @@ def _scan_legacy_summary(config: AppConfig, *, stable_before: float) -> UploadSc
                         log_type,
                         config.machine_id,
                         target_date,
-                        f"{target_date}_{log_type}.csv",
+                        chunk_drive_filename(target_date, log_type, chunk_start),
                     ]
                 )
                 candidates.append(
@@ -172,17 +233,27 @@ def _scan_legacy_summary(config: AppConfig, *, stable_before: float) -> UploadSc
                         group_name=config.group_name,
                         log_type=log_type,
                         machine_id=config.machine_id,
-                        source_date_yyyymmdd=date_dir.name,
+                        source_date_yyyymmdd=source_date,
                         target_date_yymmdd=target_date,
                         source_size=stat.st_size,
                         source_mtime=stat.st_mtime,
+                        chunk_start=chunk_start,
                     )
                 )
+    # 폴더를 이름만 바꾸지 않고 복사해 둔 경우, 같은 첫 행 시각의 파일이 여러 개 생긴다. 가장 큰(최신) 것만 올린다.
+    largest: dict[str, UploadCandidate] = {}
+    for candidate in candidates:
+        current = largest.get(candidate.drive_path)
+        if current is None or candidate.source_size > current.source_size:
+            largest[candidate.drive_path] = candidate
+    duplicate_chunks = len(candidates) - len(largest)
+    candidates = [candidate for candidate in candidates if largest[candidate.drive_path] is candidate]
     return UploadScanReport(
         candidates=candidates,
         unstable=unstable,
         invalid_name=invalid_name,
         legacy_ignored=legacy_ignored,
+        duplicate_chunks=duplicate_chunks,
     )
 
 
@@ -290,4 +361,9 @@ def _daily_csv_header_is_valid(csv_file: Path, source_profile: str) -> bool:
             header = next(csv.reader(text_file), None)
     except (OSError, UnicodeDecodeError, csv.Error):
         return False
-    return tuple(header or ()) == expected_header
+    actual_header = tuple(header or ())
+    if source_profile == "ranc_daily":
+        # 검사기 2026-09 이후 버전은 Input_Filename 컬럼을 SN으로 바꿔 쓴다. 두 형식 모두 받는다.
+        sn_header = tuple("SN" if field == "Input_Filename" else field for field in expected_header)
+        return actual_header in (expected_header, sn_header)
+    return actual_header == expected_header

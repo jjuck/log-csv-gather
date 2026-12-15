@@ -878,3 +878,146 @@ def test_doctor_fails_when_downloader_root_is_a_file(tmp_path: Path) -> None:
 
     assert result.ok is False
     assert result.checks["download_root"] == "failed"
+
+
+def _uploader_config(tmp_path: Path) -> AppConfig:
+    return AppConfig(
+        role="uploader",
+        pc_id="field-pc-01",
+        drive_root_folder_id="drive-root-id",
+        state_dir=tmp_path / "state",
+        source_root=tmp_path / "source",
+        group_name="Array_MIC",
+        machine_id="SH_MIC_Machine_2",
+    )
+
+
+def _downloader_config(tmp_path: Path) -> AppConfig:
+    return AppConfig(
+        role="downloader",
+        pc_id="management-pc-01",
+        drive_root_folder_id="drive-root-id",
+        state_dir=tmp_path / "state",
+        download_root=tmp_path / "downloads",
+    )
+
+
+GROWN_DRIVE_PATH = "logs/Array_MIC/3203/SH_MIC_Machine_2/261113/261113_3203.csv"
+
+
+def test_upload_updates_drive_file_in_place_when_source_log_grows(tmp_path: Path) -> None:
+    # 점심시간처럼 검사가 5분 이상 멈췄을 때 당일 로그가 먼저 올라가고, 오후에 행이 추가되는 상황
+    noon = datetime(2026, 11, 13, 3, 0, tzinfo=timezone.utc)
+    source = tmp_path / "source" / "HM-3203-011 Test data" / "20261113" / f"20261113_{SUMMARY_MARKER}.csv"
+    _write_file(source, b"header\nmorning\n", noon - timedelta(minutes=10))
+    config = _uploader_config(tmp_path)
+    drive = FakeDriveAdapter()
+    repo = StateRepository(tmp_path / "state" / "state.sqlite")
+
+    first = run_upload(config, drive, repo, now=noon)
+    original_id = drive.files_by_path[GROWN_DRIVE_PATH].file.id
+
+    evening = noon + timedelta(hours=10)
+    _write_file(source, b"header\nmorning\nafternoon\nnight\n", evening - timedelta(minutes=10))
+    second = run_upload(config, drive, repo, now=evening)
+
+    stored = drive.files_by_path[GROWN_DRIVE_PATH]
+    assert first.success_count == 1
+    assert second.success_count == 1
+    assert second.conflict_count == 0
+    assert stored.content == b"header\nmorning\nafternoon\nnight\n"
+    assert stored.file.id == original_id
+    record = repo.get_upload_by_drive_path(GROWN_DRIVE_PATH)
+    assert record.status == "uploaded"
+    assert record.source_size == len(stored.content)
+
+
+def test_upload_recovers_file_left_in_conflict_by_previous_version(tmp_path: Path) -> None:
+    now = datetime(2026, 11, 16, 6, 0, tzinfo=timezone.utc)
+    source = tmp_path / "source" / "HM-3203-011 Test data" / "20261113" / f"20261113_{SUMMARY_MARKER}.csv"
+    config = _uploader_config(tmp_path)
+    drive = FakeDriveAdapter()
+    repo = StateRepository(tmp_path / "state" / "state.sqlite")
+    _write_file(source, b"header\nmorning\n", now - timedelta(days=3))
+    run_upload(config, drive, repo, now=now - timedelta(days=3) + timedelta(minutes=10))
+    # 이전 버전은 커진 파일을 conflict로 기록한 뒤 다시 보지 않았다.
+    _write_file(source, b"header\nmorning\nafternoon\n", now - timedelta(days=2))
+    stale = repo.get_upload_by_drive_path(GROWN_DRIVE_PATH)
+    repo.upsert_upload(
+        stale.with_status("conflict", source_size=source.stat().st_size, source_mtime=source.stat().st_mtime)
+    )
+
+    summary = run_upload(config, drive, repo, now=now)
+
+    assert summary.success_count == 1
+    assert drive.files_by_path[GROWN_DRIVE_PATH].content == b"header\nmorning\nafternoon\n"
+    assert repo.get_upload_by_drive_path(GROWN_DRIVE_PATH).status == "uploaded"
+
+
+def test_upload_keeps_conflict_when_source_shrinks(tmp_path: Path) -> None:
+    now = datetime(2026, 11, 16, 6, 0, tzinfo=timezone.utc)
+    source = tmp_path / "source" / "HM-3203-011 Test data" / "20261113" / f"20261113_{SUMMARY_MARKER}.csv"
+    _write_file(source, b"short\n", now - timedelta(minutes=10))
+    drive = FakeDriveAdapter()
+    drive.put_file(GROWN_DRIVE_PATH, b"longer drive content\n")
+    repo = StateRepository(tmp_path / "state" / "state.sqlite")
+
+    summary = run_upload(_uploader_config(tmp_path), drive, repo, now=now)
+
+    assert summary.conflict_count == 1
+    assert drive.files_by_path[GROWN_DRIVE_PATH].content == b"longer drive content\n"
+    assert repo.get_upload_by_drive_path(GROWN_DRIVE_PATH).status == "conflict"
+
+
+def test_download_refreshes_local_copy_when_drive_file_grows(tmp_path: Path) -> None:
+    config = _downloader_config(tmp_path)
+    drive = FakeDriveAdapter()
+    drive_file = drive.put_file(GROWN_DRIVE_PATH, b"header\nmorning\n")
+    repo = StateRepository(tmp_path / "state" / "state.sqlite")
+    local_file = tmp_path / "downloads" / "Array_MIC" / "3203" / "SH_MIC_Machine_2" / "261113" / "261113_3203.csv"
+
+    first = run_download(config, drive, repo)
+    drive.replace_file(GROWN_DRIVE_PATH, b"header\nmorning\nafternoon\n")
+    second = run_download(config, drive, repo)
+    third = run_download(config, drive, repo)
+
+    assert first.success_count == 1
+    assert second.success_count == 1
+    assert second.conflict_count == 0
+    assert third.skipped_count == 1
+    assert local_file.read_bytes() == b"header\nmorning\nafternoon\n"
+    assert repo.get_download_by_drive_file_id(drive_file.id).status == "downloaded"
+    assert not local_file.with_name(local_file.name + ".part").exists()
+
+
+def test_download_recovers_local_file_left_in_conflict(tmp_path: Path) -> None:
+    config = _downloader_config(tmp_path)
+    drive = FakeDriveAdapter()
+    drive_file = drive.put_file(GROWN_DRIVE_PATH, b"header\nmorning\n")
+    repo = StateRepository(tmp_path / "state" / "state.sqlite")
+    run_download(config, drive, repo)
+    drive.replace_file(GROWN_DRIVE_PATH, b"header\nmorning\nafternoon\n")
+    record = repo.get_download_by_drive_file_id(drive_file.id)
+    grown = drive.files_by_path[GROWN_DRIVE_PATH].file
+    repo.upsert_download(record.with_status("conflict", drive_size=grown.size, content_hash=grown.md5_checksum))
+
+    summary = run_download(config, drive, repo)
+
+    assert summary.success_count == 1
+    assert repo.get_download_by_drive_file_id(drive_file.id).status == "downloaded"
+
+
+def test_download_keeps_conflict_when_local_copy_is_larger(tmp_path: Path) -> None:
+    config = _downloader_config(tmp_path)
+    drive = FakeDriveAdapter()
+    drive_file = drive.put_file(GROWN_DRIVE_PATH, b"short\n")
+    local_file = tmp_path / "downloads" / "Array_MIC" / "3203" / "SH_MIC_Machine_2" / "261113" / "261113_3203.csv"
+    local_file.parent.mkdir(parents=True)
+    local_file.write_bytes(b"locally edited and longer\n")
+    repo = StateRepository(tmp_path / "state" / "state.sqlite")
+
+    summary = run_download(config, drive, repo)
+
+    assert summary.conflict_count == 1
+    assert local_file.read_bytes() == b"locally edited and longer\n"
+    assert repo.get_download_by_drive_file_id(drive_file.id).status == "conflict"

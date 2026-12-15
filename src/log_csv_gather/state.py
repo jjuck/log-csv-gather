@@ -177,7 +177,8 @@ class StateRepository:
         record = self.get_upload_by_drive_path(drive_path)
         if record is None:
             return True
-        if record.status in {"failed", "pending"}:
+        if record.status in {"failed", "pending", "conflict"}:
+            # conflict: 원본이 Drive 사본보다 커졌을 수 있으므로(당일 로그가 계속 쌓이는 경우) 매번 다시 판단한다.
             return True
         if record.status == "uploaded":
             return not (record.source_size == source_size and record.content_hash == content_hash)
@@ -188,7 +189,7 @@ class StateRepository:
         record = self.get_upload_by_drive_path(drive_path)
         if record is None:
             return True
-        if record.status in {"failed", "pending"}:
+        if record.status in {"failed", "pending", "conflict"}:
             return True
         if record.status == "uploaded":
             return not (
@@ -201,7 +202,8 @@ class StateRepository:
         record = self.get_download_by_drive_file_id(drive_file_id)
         if record is None:
             return True
-        if record.status in {"failed", "pending"}:
+        if record.status in {"failed", "pending", "conflict"}:
+            # conflict: Drive 파일이 갱신(내용 증가)되어 다시 받아야 할 수 있으므로 매번 다시 판단한다.
             return True
         if record.status == "downloaded":
             return not (record.drive_size == drive_size and record.content_hash == content_hash)

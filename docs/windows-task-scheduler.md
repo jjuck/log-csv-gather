@@ -23,9 +23,11 @@ After the dashboard opens:
 3. Click Doctor manually.
 4. Run Dry-run.
 5. Run Once.
-6. Register the scheduler from the Scheduler panel only after checks pass.
+6. Turn auto-run on (the switch in [현황]) only after checks pass.
 
-Saving setup never registers the scheduler automatically. If setup changes are saved or Settings Reset is used while a scheduled task is already registered, the dashboard unregisters the old task and shows that registration is needed again.
+Saving setup never registers the scheduler automatically. Saving setup (or Settings Reset) unregisters an existing scheduled task; the operator turns auto-run back on.
+
+Field PCs enter only the inspector name in Setup; `pc_id` is saved equal to `machine_id`. `pc_id` only names the scheduled task (`LogCsvGather-<pc_id>-<role>`) and the Drive status files; log paths use `machine_id`.
 
 ## Recommended Auth Mode
 
@@ -42,7 +44,7 @@ Use OAuth for personal Google Drive or a shared folder owned by a normal Google 
 
 ```yaml
 credentials_file: "../secrets/oauth-client.json"
-token_file: "../runtime/production/uploader-state/token.json"
+token_file: "../secrets/production/uploader/token.json"
 ```
 
 Use a different `token_file` per PC role or per Windows user.
@@ -51,7 +53,7 @@ Service account UX is not part of the current operator flow.
 
 ## Dashboard Scheduler Control
 
-The dashboard can query, register/update, enable, disable, and unregister the hourly task. The UI shows the repeat interval in hours; the YAML stores the equivalent minutes for compatibility.
+The dashboard can query, register/update, enable, disable, and unregister the hourly task. The auto-run switch and interval select are on [현황]; scheduler details are in [관리자]. Turning the switch on always (re)registers the task; turning it off disables it. The YAML stores the interval in minutes.
 
 The scheduler panel persists these values back to `configs\active.yaml`:
 
@@ -62,17 +64,17 @@ scheduler:
   task_name:
 ```
 
-When `run.bat` is present, the registered task calls:
+The registered task runs the portable `pythonw.exe` (no console window), preferring `<project-dir>\python\pythonw.exe`, then `.venv\Scripts\pythonw.exe`:
 
 ```powershell
-<project-dir>\run.bat upload-once <project-dir>\configs\active.yaml
+<project-dir>\python\pythonw.exe -X utf8 -s -m log_csv_gather upload --config <project-dir>\configs\active.yaml
 ```
 
-or, for a downloader:
+or `download` for a downloader. If no `pythonw.exe` is found or the command exceeds the `schtasks /TR` length limit, it falls back to `run.bat upload-once|download-once <config>`.
 
-```powershell
-<project-dir>\run.bat download-once <project-dir>\configs\active.yaml
-```
+The task command is fixed at registration time. After upgrading an install that was registered by an older version (which used `run.bat` and showed a console window), restart the web UI and toggle auto-run on once to re-register. In [관리자], confirm the command shows `pythonw.exe`.
+
+Scheduled CLI runs record their result with source `scheduler`, so they appear in the dashboard's last run and run history.
 
 The task runs under the current Windows user. If the PC policy blocks task creation, use a Windows account allowed to create scheduled tasks or register the task manually.
 
@@ -146,6 +148,8 @@ status/uploaders/{pc_id}.json
 status/downloaders/{pc_id}.json
 status/doctor/{pc_id}.json
 ```
+
+Uploader status JSON includes `scheduler_interval_minutes`. On each download run the management PC reads `status/uploaders/*.json` (only files whose md5 changed) into `<state_dir>/uploader_status.json` for the dashboard's field PC status card.
 
 Every active PC or portable installation must have a unique `pc_id`. If legacy status-file duplicates exist, the adapter logs a warning, marks one verified active file as the stable canonical target, and reuses it on later runs. Stale duplicates should be moved to Drive trash after their IDs and timestamps are verified. Duplicate folders are treated as an error and must be inspected instead of selecting one branch silently.
 

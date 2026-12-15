@@ -103,7 +103,12 @@ class ActiveConfigManager:
         self._validate_role(role)
 
         raw = self._base_raw_for_role(role)
-        pc_id = _sanitize_segment(values.get("pc_id"), "pc_id")
+        pc_id_value = values.get("pc_id")
+        if role == "uploader" and not str(pc_id_value or "").strip():
+            # 현장 PC는 PC 한 대에 검사기 한 대라 PC 이름을 따로 받지 않고 검사기 이름을 그대로 쓴다.
+            # PC 이름은 작업 스케줄러 작업 이름과 Drive 상태 파일 이름에만 쓰이고, 로그 경로에는 들어가지 않는다.
+            pc_id_value = values.get("machine_id") or raw.get("machine_id")
+        pc_id = _sanitize_segment(pc_id_value, "pc_id")
         drive_root_folder_id = _required_text(values.get("drive_root_folder_id"), "drive_root_folder_id")
 
         raw["role"] = role

@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from typing import Sequence
 
+import pytest
+
 from log_csv_gather.config import AppConfig
 from log_csv_gather.scheduler import CommandResult, WindowsTaskScheduler, build_task_command, default_task_name
 
@@ -73,6 +75,59 @@ def _config(tmp_path: Path, role: str = "uploader") -> AppConfig:
     else:
         kwargs.update(download_root=tmp_path / "downloads")
     return AppConfig(**kwargs)
+
+
+@pytest.fixture(autouse=True)
+def _no_interpreter_pythonw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # 개발 PC의 python.exe 옆 pythonw.exe가 테스트 결과에 섞이지 않도록 현재 인터프리터 위치를 격리한다.
+    monkeypatch.setattr("log_csv_gather.scheduler.sys.executable", str(tmp_path / "no-python" / "python.exe"))
+
+
+def _make_portable_pythonw(app_dir: Path) -> Path:
+    pythonw = app_dir / "python" / "pythonw.exe"
+    pythonw.parent.mkdir(parents=True)
+    pythonw.write_bytes(b"")
+    return pythonw
+
+
+def test_build_task_command_prefers_windowless_portable_python(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # pytest 임시 폴더 경로가 길어 261자 제한에 걸리지 않도록 이 테스트에서만 제한을 푼다.
+    monkeypatch.setattr("log_csv_gather.scheduler.MAX_TASK_RUN_LENGTH", 10_000)
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    (app_dir / "run.bat").write_text("@echo off\n", encoding="utf-8")
+    pythonw = _make_portable_pythonw(app_dir)
+    config_path = tmp_path / "configs" / "production.uploader.yaml"
+
+    command = build_task_command(_config(tmp_path), config_path=config_path, app_dir=app_dir)
+
+    assert command.executable == pythonw
+    assert command.arguments == ["-X", "utf8", "-s", "-m", "log_csv_gather", "upload", "--config", str(config_path)]
+    assert command.as_task_run().startswith(f'"{pythonw}" -X utf8 -s -m log_csv_gather upload --config ')
+
+
+def test_build_task_command_uses_download_for_downloader_with_pythonw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # pytest 임시 폴더 경로가 길어 261자 제한에 걸리지 않도록 이 테스트에서만 제한을 푼다.
+    monkeypatch.setattr("log_csv_gather.scheduler.MAX_TASK_RUN_LENGTH", 10_000)
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    _make_portable_pythonw(app_dir)
+
+    command = build_task_command(_config(tmp_path, role="downloader"), config_path=tmp_path / "c.yaml", app_dir=app_dir)
+
+    assert command.arguments[5] == "download"
+
+
+def test_build_task_command_falls_back_to_run_bat_when_command_is_too_long(tmp_path: Path) -> None:
+    app_dir = tmp_path / ("a" * 120)
+    app_dir.mkdir()
+    (app_dir / "run.bat").write_text("@echo off\n", encoding="utf-8")
+    _make_portable_pythonw(app_dir)
+    config_path = app_dir / "configs" / "active.yaml"
+
+    command = build_task_command(_config(tmp_path), config_path=config_path, app_dir=app_dir)
+
+    assert command.executable == app_dir / "run.bat"
 
 
 def test_default_task_name_is_stable_per_pc_and_role(tmp_path: Path) -> None:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -10,7 +11,9 @@ from typing import Any, Callable
 
 from log_csv_gather.config import AppConfig
 from log_csv_gather.drive import DriveAdapter, DriveFile
-from log_csv_gather.hash_utils import md5_file
+from log_csv_gather.hash_utils import md5_file, md5_prefix
+from log_csv_gather.field_status import sync_uploader_statuses
+from log_csv_gather.merge import PARTS_DIR_NAME, merge_date_dir, merge_needed
 from log_csv_gather.scanner import (
     DAILY_SOURCE_UTC_OFFSET,
     UploadScanReport,
@@ -22,6 +25,8 @@ from log_csv_gather.state import DownloadRecord, StateRepository, UploadRecord
 logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[dict[str, Any]], None]
+# 조각 파일 이름 끝부분: _HHMMSS.csv (첫 데이터 행 시각)
+CHUNK_SUFFIX_RE = re.compile(r"_(\d{6})\.csv")
 
 PERMANENT_DRIVE_ERROR_MARKERS = (
     "accessNotConfigured",
@@ -68,6 +73,8 @@ class RunSummary:
         }
         if role == "uploader":
             data["source_profile"] = config.source_profile
+            # 관리 PC가 "늦음"을 판단할 때 쓰는 예정 실행 간격.
+            data["scheduler_interval_minutes"] = config.scheduler.interval_minutes
         if config.group_name:
             data["group_name"] = config.group_name
         if config.machine_id:
@@ -220,6 +227,16 @@ def run_upload(
                     repo.upsert_upload(_upload_record(candidate, existing, content_hash, "uploaded", now))
                     summary = summary.add_success()
                     logger.info("upload already present %s", candidate.drive_path)
+                elif _source_appended_to_drive(existing, candidate.source_path, candidate.source_size):
+                    updated = drive.update_file(existing.id, candidate.source_path, candidate.drive_path)
+                    repo.upsert_upload(_upload_record(candidate, updated, content_hash, "uploaded", now))
+                    summary = summary.add_success()
+                    logger.info(
+                        "upload updated grown file %s (%s -> %s bytes)",
+                        candidate.drive_path,
+                        existing.size,
+                        candidate.source_size,
+                    )
                 else:
                     error = f"Drive conflict at {candidate.drive_path}"
                     repo.upsert_upload(_upload_record(candidate, existing, content_hash, "conflict", now, error))
@@ -339,19 +356,31 @@ def run_download(
         parsed = parse_drive_log_path(drive_file.path)
         if parsed is None:
             continue
-        if not repo.should_process_download(drive_file.id, drive_file.size, drive_file.md5_checksum):
+        local_path = _download_local_path(config, parsed)
+        if local_path.exists() and not repo.should_process_download(
+            drive_file.id, drive_file.size, drive_file.md5_checksum
+        ):
             summary = summary.add_skip()
             logger.info("download skipped %s", drive_file.path)
             _emit_progress("download", index, total, summary, progress_callback, progress_every)
             continue
-        local_path = _download_local_path(config, parsed)
         try:
             if local_path.exists():
                 local_hash = md5_file(local_path)
-                if local_path.stat().st_size == drive_file.size and local_hash == drive_file.md5_checksum:
+                local_size = local_path.stat().st_size
+                if local_size == drive_file.size and local_hash == drive_file.md5_checksum:
                     repo.upsert_download(_download_record(drive_file, local_path, parsed, "downloaded", now))
                     summary = summary.add_success()
                     logger.info("download already present %s", local_path)
+                elif _local_is_older_copy(local_size, drive_file):
+                    downloaded = drive.download_file(drive_file.id, local_path)
+                    repo.upsert_download(
+                        _download_record(drive_file, local_path, parsed, "downloaded", now, drive_file=downloaded)
+                    )
+                    summary = summary.add_success()
+                    logger.info(
+                        "download refreshed grown file %s (%s -> %s bytes)", local_path, local_size, drive_file.size
+                    )
                 else:
                     error = f"Local conflict at {local_path}"
                     repo.upsert_download(_download_record(drive_file, local_path, parsed, "conflict", now, error))
@@ -383,6 +412,14 @@ def run_download(
         for retry_index, retry_item in enumerate(retry_items, start=1):
             summary = _retry_download_item(config, drive, repo, retry_item, summary, now)
             _emit_progress("download retry", retry_index, len(retry_items), summary, progress_callback, 1)
+    merged_count = _merge_downloaded_chunks(config, drive_files)
+    if merged_count:
+        logger.info("download merged %s daily file(s) from parts", merged_count)
+    try:
+        synced = sync_uploader_statuses(config.state_dir, drive, now)
+        logger.info("download collected %s field PC status file(s)", synced)
+    except Exception as exc:  # 상태 모으기는 부가 기능이라 실패해도 다운로드 결과는 그대로 둔다.
+        logger.warning("field PC status sync failed: %s", _exception_summary(exc))
     _safe_upsert_json(drive, f"status/downloaders/{config.pc_id}.json", summary.as_status(config, "downloader", now))
     return summary
 
@@ -426,6 +463,9 @@ def run_download_dry_run(
             if local_path.stat().st_size == drive_file.size and local_hash == drive_file.md5_checksum:
                 summary = summary.add_skip()
                 logger.info("download dry-run local file already present %s", local_path)
+            elif _local_is_older_copy(local_path.stat().st_size, drive_file):
+                summary = _copy_summary(summary, processed_count=summary.processed_count + 1)
+                logger.info("download dry-run would refresh grown file %s", drive_file.path)
             else:
                 error = f"Local conflict at {local_path}"
                 summary = summary.add_conflict(error)
@@ -481,15 +521,22 @@ def parse_drive_log_path(drive_path: str) -> dict[str, str] | None:
     if len(parts) != 6 or parts[0] != "logs":
         return None
     _, group_name, log_type, machine_id, target_date_yymmdd, filename = parts
-    expected = f"{target_date_yymmdd}_{log_type}.csv"
-    if filename != expected:
-        return None
+    base = f"{target_date_yymmdd}_{log_type}"
+    if filename == f"{base}.csv":
+        chunk_start = ""
+    else:
+        match = CHUNK_SUFFIX_RE.fullmatch(filename[len(base):]) if filename.startswith(base) else None
+        if match is None:
+            return None
+        chunk_start = match.group(1)
     return {
         "group_name": group_name,
         "log_type": log_type,
         "machine_id": machine_id,
         "target_date_yymmdd": target_date_yymmdd,
         "filename": filename,
+        "chunk_start": chunk_start,
+        "daily_filename": f"{base}.csv",
     }
 
 
@@ -634,6 +681,25 @@ def _same_drive_content(drive_file: DriveFile, source_size: int, content_hash: s
     return drive_file.size == source_size and drive_file.md5_checksum == content_hash
 
 
+def _source_appended_to_drive(drive_file: DriveFile, source_path: Path, source_size: int) -> bool:
+    """검사기 로그는 뒤에 행이 추가되기만 하므로, 원본이 Drive 사본 뒤에 이어 붙은 경우만 갱신한다.
+
+    크기만 보면, 작업자가 폴더 이름을 바꿔 새로 쌓인 다른 파일이 더 커졌을 때 Drive의 앞 구간을 덮어쓰게 된다.
+    그래서 원본 앞부분(Drive 크기만큼)의 md5가 Drive 파일 md5와 같을 때만 갱신하고, 아니면 conflict로 남긴다.
+    """
+    if source_size <= drive_file.size or not drive_file.md5_checksum:
+        return False
+    try:
+        return md5_prefix(source_path, drive_file.size) == drive_file.md5_checksum
+    except OSError:
+        return False
+
+
+def _local_is_older_copy(local_size: int, drive_file: DriveFile) -> bool:
+    """다운로드 쪽 대응 규칙: 로컬 사본이 Drive 파일보다 작으면 이전에 받은 잘린 사본으로 보고 다시 받는다."""
+    return local_size < drive_file.size
+
+
 def _candidate_source_is_unchanged(candidate: Any) -> bool:
     try:
         stat = candidate.source_path.stat()
@@ -662,6 +728,11 @@ def _retry_upload_item(
             if _same_drive_content(existing, candidate.source_size, item.content_hash):
                 repo.upsert_upload(_upload_record(candidate, existing, item.content_hash, "uploaded", now))
                 logger.info("upload retry already present %s", candidate.drive_path)
+                return summary.replace_failure_with_success()
+            if _source_appended_to_drive(existing, candidate.source_path, candidate.source_size):
+                updated = drive.update_file(existing.id, candidate.source_path, candidate.drive_path)
+                repo.upsert_upload(_upload_record(candidate, updated, item.content_hash, "uploaded", now))
+                logger.info("upload retry updated grown file %s", candidate.drive_path)
                 return summary.replace_failure_with_success()
             error = f"Drive conflict at {candidate.drive_path}"
             repo.upsert_upload(_upload_record(candidate, existing, item.content_hash, "conflict", now, error))
@@ -693,10 +764,13 @@ def _retry_download_item(
                 repo.upsert_download(_download_record(item.drive_file, item.local_path, item.parsed, "downloaded", now))
                 logger.info("download retry already present %s", item.local_path)
                 return summary.replace_failure_with_success()
-            error = f"Local conflict at {item.local_path}"
-            repo.upsert_download(_download_record(item.drive_file, item.local_path, item.parsed, "conflict", now, error))
-            logger.warning(error)
-            return summary.replace_failure_with_conflict(error)
+            if not _local_is_older_copy(item.local_path.stat().st_size, item.drive_file):
+                error = f"Local conflict at {item.local_path}"
+                repo.upsert_download(
+                    _download_record(item.drive_file, item.local_path, item.parsed, "conflict", now, error)
+                )
+                logger.warning(error)
+                return summary.replace_failure_with_conflict(error)
         downloaded = drive.download_file(item.drive_file.id, item.local_path)
         repo.upsert_download(_download_record(item.drive_file, item.local_path, item.parsed, "downloaded", now, drive_file=downloaded))
         logger.info("download retry completed %s", item.local_path)
@@ -774,14 +848,55 @@ def _matches_download_filters(config: AppConfig, parsed: dict[str, str]) -> bool
 def _download_local_path(config: AppConfig, parsed: dict[str, str]) -> Path:
     if config.download_root is None:
         raise ValueError("download_root is required")
+    date_dir = _download_date_dir(config, parsed)
+    if parsed.get("chunk_start"):
+        return date_dir / PARTS_DIR_NAME / parsed["filename"]
+    if (date_dir / PARTS_DIR_NAME).is_dir():
+        # 이 날짜가 이미 조각으로 합쳐지고 있으면, 예전 이름의 하루치 파일도 조각처럼 받아 합본에 넣는다.
+        return date_dir / PARTS_DIR_NAME / parsed["filename"]
+    return date_dir / parsed["filename"]
+
+
+def _download_date_dir(config: AppConfig, parsed: dict[str, str]) -> Path:
+    if config.download_root is None:
+        raise ValueError("download_root is required")
     return (
         config.download_root
         / parsed["group_name"]
         / parsed["log_type"]
         / parsed["machine_id"]
         / parsed["target_date_yymmdd"]
-        / parsed["filename"]
     )
+
+
+def _merge_downloaded_chunks(config: AppConfig, drive_files: list[DriveFile]) -> int:
+    """이번 목록에 조각 파일이 있는 날짜 폴더마다 하루치 합본을 다시 만든다. 만든 합본 수를 돌려준다."""
+    date_dirs: dict[Path, str] = {}
+    for drive_file in drive_files:
+        parsed = parse_drive_log_path(drive_file.path)
+        if parsed is None or not parsed.get("chunk_start"):
+            continue
+        date_dirs[_download_date_dir(config, parsed)] = parsed["daily_filename"]
+    merged = 0
+    for date_dir, daily_filename in sorted(date_dirs.items()):
+        try:
+            if not merge_needed(date_dir, daily_filename):
+                continue
+            result = merge_date_dir(date_dir, daily_filename)
+        except OSError as exc:
+            logger.warning("merge failed for %s: %s", date_dir, _exception_summary(exc))
+            continue
+        if result is not None:
+            merged += 1
+            logger.info(
+                "merged %s part(s) into %s (%s rows, %s ~ %s)",
+                result.part_count,
+                result.output_path,
+                result.row_count,
+                result.first_time,
+                result.last_time,
+            )
+    return merged
 
 
 def _download_root_error(config: AppConfig) -> str | None:

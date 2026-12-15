@@ -13,6 +13,8 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 from log_csv_gather.active_config import ActiveConfigError, ActiveConfigManager
+from log_csv_gather.field_status import field_status_overview
+from log_csv_gather.collection import DEFAULT_GAP_MINUTES, MAX_DAYS, collection_overview
 from log_csv_gather.config import AppConfig, ConfigError, update_scheduler_settings
 from log_csv_gather.operation_lock import OperationFileLock, OperationLockUnavailable
 from log_csv_gather.scanner import CURRENT_MES_LOG_TYPES, RANC_LOG_TYPES
@@ -55,7 +57,8 @@ class PathValidationRequest(BaseModel):
 
 class SetupRequest(BaseModel):
     role: str
-    pc_id: str
+    # 현장 PC는 화면에서 검사기 이름만 받으므로 비워 보낼 수 있다(검사기 이름으로 채운다).
+    pc_id: str | None = None
     drive_root_folder_id: str
     source_profile: str | None = None
     machine_id: str | None = None
@@ -355,6 +358,20 @@ def create_app(
             with acquire_process_lock("reset local state"):
                 state_db = current_config().state_dir / "state.sqlite"
                 return await run_blocking(reset_state_database, state_db)
+
+    @app.get("/api/collection")
+    async def get_collection(
+        days: int = Query(14, ge=1, le=MAX_DAYS),
+        gap_minutes: int = Query(DEFAULT_GAP_MINUTES, ge=10, le=24 * 60),
+    ) -> dict[str, object]:
+        return await run_blocking(collection_overview, current_config(), days, gap_minutes)
+
+    @app.get("/api/field-status")
+    async def get_field_status() -> dict[str, object]:
+        cfg = current_config()
+        if cfg.role != "downloader":
+            return {"synced_at": None, "uploaders": []}
+        return await run_blocking(field_status_overview, cfg.state_dir)
 
     @app.get("/api/logs/tail")
     async def get_log_tail(lines: int = Query(100, ge=1, le=1000)) -> dict[str, object]:
