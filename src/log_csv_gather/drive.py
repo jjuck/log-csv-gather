@@ -51,6 +51,8 @@ class DriveAdapter(Protocol):
 class GoogleDriveAdapter:
     FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
     LOGICAL_PATH_PROPERTY = "logCsvGatherPath"
+    # 목록 요청 하나에 묶는 상위 폴더 수. Drive 검색식 길이 제한(수 KB) 안에 넉넉히 들어간다.
+    LIST_PARENTS_PER_QUERY = 40
 
     def __init__(self, service: Any, root_folder_id: str, num_retries: int = 3) -> None:
         self.service = service
@@ -461,29 +463,53 @@ class GoogleDriveAdapter:
             )
 
     def _list_files_recursive(self, folder_id: str, path_prefix: str) -> list[DriveFile]:
+        """폴더 아래 모든 파일을 단계별(BFS)로 모은다.
+
+        같은 단계의 폴더 여러 개를 한 번의 목록 요청("'a' in parents or 'b' in parents ...")으로 묻는다.
+        날짜 폴더가 수천 개로 늘어도 요청 수는 폴더 수 / LIST_PARENTS_PER_QUERY 수준으로 유지된다.
+        """
         files: list[DriveFile] = []
+        level: list[tuple[str, str]] = [(folder_id, path_prefix)]
+        while level:
+            next_level: list[tuple[str, str]] = []
+            for start in range(0, len(level), self.LIST_PARENTS_PER_QUERY):
+                batch = dict(level[start : start + self.LIST_PARENTS_PER_QUERY])
+                parents_query = " or ".join(f"'{parent_id}' in parents" for parent_id in batch)
+                for item in self._list_query(f"({parents_query}) and trashed = false"):
+                    parent_path = next(
+                        (batch[parent_id] for parent_id in item.get("parents", []) if parent_id in batch),
+                        None,
+                    )
+                    if parent_path is None:
+                        continue
+                    child_path = "/".join(part for part in [parent_path, item["name"]] if part)
+                    if item.get("mimeType") == self.FOLDER_MIME_TYPE:
+                        next_level.append((item["id"], child_path))
+                    else:
+                        files.append(self._to_drive_file(item, child_path))
+            level = next_level
+        files.sort(key=lambda drive_file: (drive_file.path, drive_file.id))
+        return files
+
+    def _list_query(self, query: str) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
         page_token = None
         while True:
-            response = (
-                self.service.files()
-                .list(
-                    q=f"'{folder_id}' in parents and trashed = false",
+            response = self._execute(
+                self.service.files().list(
+                    q=query,
                     spaces="drive",
-                    fields="nextPageToken,files(id,name,size,md5Checksum,modifiedTime,mimeType)",
+                    fields="nextPageToken,files(id,name,size,md5Checksum,modifiedTime,mimeType,parents)",
                     pageToken=page_token,
                     pageSize=1000,
+                    supportsAllDrives=True,
+                    includeItemsFromAllDrives=True,
                 )
             )
-            response = self._execute(response)
-            for item in response.get("files", []):
-                child_path = "/".join(part for part in [path_prefix, item["name"]] if part)
-                if item.get("mimeType") == self.FOLDER_MIME_TYPE:
-                    files.extend(self._list_files_recursive(item["id"], child_path))
-                else:
-                    files.append(self._to_drive_file(item, child_path))
+            items.extend(response.get("files", []))
             page_token = response.get("nextPageToken")
             if not page_token:
-                return files
+                return items
 
     @staticmethod
     def _to_drive_file(item: dict[str, Any], drive_path: str) -> DriveFile:

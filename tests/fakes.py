@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -91,5 +92,5 @@ class FakeDriveAdapter:
 
     def upsert_json(self, drive_path: str, data: dict[str, Any]) -> DriveFile:
         self.json_by_path[drive_path] = data
-        content = repr(data).encode("utf-8")
+        content = json.dumps(data, ensure_ascii=False).encode("utf-8")
         return self.put_file(drive_path, content)

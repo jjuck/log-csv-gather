@@ -478,6 +478,26 @@ button, input, select { font: inherit; color: inherit; }
 
 /* ---------- 최근 실행 ---------- */
 
+.field-status { display: grid; }
+.field-row-item {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.2fr) 110px minmax(0, 2fr) 86px;
+  gap: 14px;
+  align-items: center;
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+.field-row-item + .field-row-item { border-top: 1px solid #f0f2f5; }
+.field-row-item:hover { background: var(--surface-sunken); }
+.field-row-item strong, .field-when span { display: block; }
+.field-row-item small { display: block; color: var(--muted); font-size: 12px; }
+.field-when { font-variant-numeric: tabular-nums; }
+.field-row-item .badge { justify-self: end; }
+.field-detail { color: var(--text-soft); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 720px) {
+  .field-row-item { grid-template-columns: 1fr auto; }
+  .field-row-item .field-detail { grid-column: 1 / -1; white-space: normal; }
+}
 .history { list-style: none; margin: 0; padding: 0; }
 
 .history li {

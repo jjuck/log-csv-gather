@@ -22,6 +22,9 @@ DEFAULT_GAP_MINUTES = 120
 # 데이터가 있는 시간대(세그먼트)를 나누는 간격. 이보다 짧은 정지는 한 덩어리로 그린다.
 SEGMENT_BREAK_MINUTES = 20
 MAX_DAYS = 60
+# 날짜·검사기별 요약 결과 캐시(같은 프로세스 안에서만). 60일 × 검사기 수십 대를 넉넉히 담는다.
+SUMMARY_CACHE_LIMIT = 4096
+_SUMMARY_CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 
 
 @dataclass
@@ -46,7 +49,30 @@ def collection_overview(config: AppConfig, days: int = 14, gap_minutes: int = DE
 
 
 def summarize_rows(paths: list[Path], gap_minutes: int = DEFAULT_GAP_MINUTES) -> dict[str, Any]:
-    """여러 파일의 검사 행을 합쳐(같은 행은 하나로) 요약한다."""
+    """여러 파일의 검사 행을 합쳐(같은 행은 하나로) 요약한다.
+
+    화면이 1분마다 다시 묻기 때문에, 파일 크기·수정 시각이 그대로면 앞서 계산한 결과를 쓴다.
+    """
+    key = (gap_minutes, tuple((str(path), *_signature(path)) for path in paths))
+    cached = _SUMMARY_CACHE.get(key)
+    if cached is not None:
+        return cached
+    result = _summarize_rows_uncached(paths, gap_minutes)
+    if len(_SUMMARY_CACHE) >= SUMMARY_CACHE_LIMIT:
+        _SUMMARY_CACHE.pop(next(iter(_SUMMARY_CACHE)))
+    _SUMMARY_CACHE[key] = result
+    return result
+
+
+def _signature(path: Path) -> tuple[int, int]:
+    try:
+        stat = path.stat()
+    except OSError:
+        return (-1, -1)
+    return (stat.st_size, stat.st_mtime_ns)
+
+
+def _summarize_rows_uncached(paths: list[Path], gap_minutes: int) -> dict[str, Any]:
     rows: set[bytes] = set()
     for path in paths:
         try:

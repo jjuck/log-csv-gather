@@ -113,6 +113,7 @@ def test_dashboard_shell_uses_local_assets_and_role_specific_actions(tmp_path: P
     assert "로그 수집기" in html
     # 업로드 PC에는 업로드 작업만 보인다.
     assert 'data-action="upload-once"' in html
+    assert "data-field-status" not in html
     assert 'data-action="upload-dry-run"' in html
     assert 'data-action="download-once"' not in html
     for marker in [
@@ -150,6 +151,8 @@ def test_dashboard_for_downloader_shows_download_action_only(tmp_path: Path) -> 
     assert 'data-action="download-once"' in html
     assert 'data-action="upload-once"' not in html
     assert "관리 PC · 다운로드" in html
+    # 관리 PC에만 현장 PC 상태 표가 있다.
+    assert "data-field-status" in html
 
 
 def test_dashboard_script_keeps_safety_guards() -> None:

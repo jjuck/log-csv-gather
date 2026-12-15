@@ -121,3 +121,15 @@ def test_scheduled_cli_run_is_recorded_for_dashboard(tmp_path: Path) -> None:
     assert record.payload["source"] == "scheduler"
     assert record.payload["success_count"] == 2
     assert record.ended_at is not None
+
+
+def test_summarize_rows_reuses_result_until_file_changes(tmp_path: Path) -> None:
+    path = tmp_path / "a.csv"
+    path.write_bytes(b"Time,x\r\n2026/12/01 08:00:00,1\r\n")
+    first = summarize_rows([path])
+    assert summarize_rows([path]) is first
+
+    with path.open("ab") as file:
+        file.write(b"2026/12/01 09:00:00,1\r\n")
+    os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 1_000_000))
+    assert summarize_rows([path])["rows"] == 2

@@ -93,6 +93,18 @@
         <ul class="issue-list" data-issue-list></ul>
       </article>
 
+      {% if role == "downloader" %}
+      <article class="card">
+        <div class="card-head">
+          <h2>현장 PC 상태</h2>
+          <span class="hint" data-field-status-hint>현장 PC가 마지막으로 업로드를 실행한 시각 · 받아오기 할 때 갱신</span>
+        </div>
+        <div class="field-status" data-field-status>
+          <div class="empty">불러오는 중…</div>
+        </div>
+      </article>
+      {% endif %}
+
       <article class="card">
         <div class="card-head">
           <h2>날짜별 수집 현황</h2>

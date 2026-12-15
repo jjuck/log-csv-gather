@@ -16,6 +16,7 @@ SPLIT_DATE_DIR_RE = re.compile(r"^(\d{8})(?!\d)")
 ROW_TIME_RE = re.compile(rb"^(\d{4})[/-](\d{2})[/-](\d{2}) (\d{2}):(\d{2}):(\d{2})")
 LEGACY_HEADER_PREFIX = b"Time,"
 FIRST_ROW_SCAN_BYTES = 256 * 1024
+FIRST_ROW_READ_STEP = 8 * 1024
 SHORT_DATE_RE = re.compile(r"^\d{6}$")
 SUMMARY_MARKER = "总数据"
 DAILY_SOURCE_UTC_OFFSET = timedelta(hours=7)
@@ -92,15 +93,24 @@ def read_first_row_time(csv_file: Path) -> tuple[str | None, bool]:
 
     폴더 이름이 바뀌어도 첫 행 시각은 그대로이므로, 이 값을 조각 파일의 식별자로 쓴다.
     """
+    # 매 실행마다 모든 날짜 파일을 여는 단계라, 앞부분만 조금씩 읽는다(첫 행은 보통 첫 수 KB 안에 있다).
+    head = b""
     with csv_file.open("rb") as file:
-        head = file.read(FIRST_ROW_SCAN_BYTES)
+        while len(head) < FIRST_ROW_SCAN_BYTES:
+            block = file.read(FIRST_ROW_READ_STEP)
+            head += block
+            lines = head.splitlines()
+            looks_like_inspector_log = bool(lines) and lines[0].lstrip(codecs.BOM_UTF8).startswith(LEGACY_HEADER_PREFIX)
+            # 마지막 줄은 블록 경계에서 잘렸을 수 있으므로, 파일 끝이 아니면 완전한 줄만 본다.
+            complete = lines if not block or head.endswith((b"\n", b"\r")) else lines[:-1]
+            for line in complete:
+                match = ROW_TIME_RE.match(line)
+                if match:
+                    return b"".join(match.groups()[3:]).decode("ascii"), looks_like_inspector_log
+            if not block:
+                break
     lines = head.splitlines()
-    looks_like_inspector_log = bool(lines) and lines[0].lstrip(codecs.BOM_UTF8).startswith(LEGACY_HEADER_PREFIX)
-    for line in lines:
-        match = ROW_TIME_RE.match(line)
-        if match:
-            return b"".join(match.groups()[3:]).decode("ascii"), looks_like_inspector_log
-    return None, looks_like_inspector_log
+    return None, bool(lines) and lines[0].lstrip(codecs.BOM_UTF8).startswith(LEGACY_HEADER_PREFIX)
 
 
 def yyyymmdd_to_yymmdd(value: str) -> str:

@@ -20,6 +20,7 @@ const state = {
   status: null,
   scheduler: null,
   collection: null,
+  fieldStatus: null,
   job: null,
   lastFinishedJob: null,
   setupStep: 1,
@@ -244,6 +245,7 @@ function announceFinishedJob(job) {
   if (["upload-once", "download-once"].includes(job.action)) {
     refreshCollection().catch(() => undefined);
   }
+  if (job.action === "download-once") refreshFieldStatus().catch(() => undefined);
 }
 
 function setButtonsDisabled(disabled) {
@@ -301,6 +303,51 @@ async function refreshCollection() {
   }
 }
 
+async function refreshFieldStatus() {
+  if (state.role !== "downloader" || !$("[data-field-status]")) return;
+  try {
+    state.fieldStatus = await fetchJson("/api/field-status");
+    renderFieldStatus();
+  } catch (error) {
+    $("[data-field-status]").innerHTML = `<div class="empty">현장 PC 상태를 불러오지 못했습니다: ${escapeHtml(error.message)}</div>`;
+  }
+}
+
+const FIELD_STATE = {
+  ok: { tone: "ok", label: "정상" },
+  late: { tone: "warn", label: "늦음" },
+  error: { tone: "error", label: "실패 있음" },
+  stopped: { tone: "error", label: "멈춤" },
+};
+
+function renderFieldStatus() {
+  const target = $("[data-field-status]");
+  if (!target) return;
+  const rows = state.fieldStatus?.uploaders || [];
+  if (!rows.length) {
+    target.innerHTML = `<div class="empty">아직 현장 PC 상태가 없습니다. [지금 받아오기]를 하면 함께 가져옵니다.</div>`;
+    return;
+  }
+  target.innerHTML = rows
+    .map((row) => {
+      const info = FIELD_STATE[row.state] || FIELD_STATE.ok;
+      const kind = [PROFILE_LABELS[row.source_profile], row.pc_id !== row.machine_id ? `PC ${row.pc_id}` : ""].filter(Boolean).join(" · ");
+      let detail = `${Math.round(row.interval_minutes / 60) || 1}시간마다 실행`;
+      if (row.state === "stopped") detail = "하루 넘게 실행 기록이 없습니다. PC 전원과 자동 실행을 확인해 주세요.";
+      else if (row.state === "late") detail = "예정보다 늦어지고 있습니다.";
+      else if (row.state === "error") detail = `실패 ${row.failed_count}건${row.conflict_count ? ` · 충돌 ${row.conflict_count}건` : ""}${row.last_error ? ` · ${row.last_error}` : ""}`;
+      return `<div class="field-row-item">
+        <div><strong>${escapeHtml(row.machine_id)}</strong><small>${escapeHtml(kind || "-")}</small></div>
+        <div class="field-when"><span>${escapeHtml(relativeTime(row.last_run_at))}</span><small>${escapeHtml(clockTime(row.last_run_at))}</small></div>
+        <div class="field-detail" title="${escapeHtml(detail)}">${escapeHtml(detail)}</div>
+        <span class="badge ${info.tone}">${info.label}</span>
+      </div>`;
+    })
+    .join("");
+  const hint = $("[data-field-status-hint]");
+  if (hint && state.fieldStatus.synced_at) hint.textContent = `현장 PC가 마지막으로 업로드를 실행한 시각 · ${relativeTime(state.fieldStatus.synced_at)} 받아오기 때 갱신`;
+}
+
 async function refreshOperational() {
   if (state.operationalRefreshInFlight) return;
   state.operationalRefreshInFlight = true;
@@ -328,7 +375,7 @@ async function refreshConfiguration() {
 }
 
 async function refreshAll() {
-  await Promise.all([refreshOperational(), refreshConfiguration(), refreshCollection()]);
+  await Promise.all([refreshOperational(), refreshConfiguration(), refreshCollection(), refreshFieldStatus()]);
 }
 
 async function settleRefreshes(promises) {
@@ -1113,6 +1160,7 @@ refreshAll();
 setInterval(refreshOperational, state.pollingMs);
 setInterval(refreshConfiguration, state.configurationPollingMs);
 setInterval(refreshCollection, state.collectionPollingMs);
+setInterval(refreshFieldStatus, state.collectionPollingMs);
 // 상대 시간("3분 전")이 멈춰 보이지 않게 30초마다 다시 그린다.
 setInterval(renderAll, 30000);
 

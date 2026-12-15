@@ -12,6 +12,7 @@ from typing import Any, Callable
 from log_csv_gather.config import AppConfig
 from log_csv_gather.drive import DriveAdapter, DriveFile
 from log_csv_gather.hash_utils import md5_file, md5_prefix
+from log_csv_gather.field_status import sync_uploader_statuses
 from log_csv_gather.merge import PARTS_DIR_NAME, merge_date_dir, merge_needed
 from log_csv_gather.scanner import (
     DAILY_SOURCE_UTC_OFFSET,
@@ -72,6 +73,8 @@ class RunSummary:
         }
         if role == "uploader":
             data["source_profile"] = config.source_profile
+            # 관리 PC가 "늦음"을 판단할 때 쓰는 예정 실행 간격.
+            data["scheduler_interval_minutes"] = config.scheduler.interval_minutes
         if config.group_name:
             data["group_name"] = config.group_name
         if config.machine_id:
@@ -412,6 +415,11 @@ def run_download(
     merged_count = _merge_downloaded_chunks(config, drive_files)
     if merged_count:
         logger.info("download merged %s daily file(s) from parts", merged_count)
+    try:
+        synced = sync_uploader_statuses(config.state_dir, drive, now)
+        logger.info("download collected %s field PC status file(s)", synced)
+    except Exception as exc:  # 상태 모으기는 부가 기능이라 실패해도 다운로드 결과는 그대로 둔다.
+        logger.warning("field PC status sync failed: %s", _exception_summary(exc))
     _safe_upsert_json(drive, f"status/downloaders/{config.pc_id}.json", summary.as_status(config, "downloader", now))
     return summary
 

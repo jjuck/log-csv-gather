@@ -13,6 +13,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
 from log_csv_gather.active_config import ActiveConfigError, ActiveConfigManager
+from log_csv_gather.field_status import field_status_overview
 from log_csv_gather.collection import DEFAULT_GAP_MINUTES, MAX_DAYS, collection_overview
 from log_csv_gather.config import AppConfig, ConfigError, update_scheduler_settings
 from log_csv_gather.operation_lock import OperationFileLock, OperationLockUnavailable
@@ -364,6 +365,13 @@ def create_app(
         gap_minutes: int = Query(DEFAULT_GAP_MINUTES, ge=10, le=24 * 60),
     ) -> dict[str, object]:
         return await run_blocking(collection_overview, current_config(), days, gap_minutes)
+
+    @app.get("/api/field-status")
+    async def get_field_status() -> dict[str, object]:
+        cfg = current_config()
+        if cfg.role != "downloader":
+            return {"synced_at": None, "uploaders": []}
+        return await run_blocking(field_status_overview, cfg.state_dir)
 
     @app.get("/api/logs/tail")
     async def get_log_tail(lines: int = Query(100, ge=1, le=1000)) -> dict[str, object]:
