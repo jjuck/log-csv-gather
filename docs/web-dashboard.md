@@ -34,9 +34,10 @@ Phase 1 of the next production hardening work adds an initial setup dialog:
 - The uploader log root is the parent folder containing the mapped source folders.
 - The downloader root is the local destination folder.
 
-The dashboard provides a local folder browser through FastAPI because the browser and Python server run on the same PC:
+[찾아보기] first opens the native Windows folder picker (Explorer-style `IFileOpenDialog` in folder mode). The server can show it because the browser and the Python server run on the same PC. The portable Python has no tkinter, so `web/folder_picker.py` starts the dialog through `powershell.exe -STA`, owned by an invisible top-most window so it does not open behind the browser. Only one picker can be open at a time (a second request gets 409). If the picker cannot be shown (not Windows, PowerShell blocked), the API answers `supported: false` and the page falls back to the in-page folder browser below.
 
 ```text
+POST /api/local/pick-folder   {target: source_root|download_root, initial}
 GET  /api/local/drives
 GET  /api/local/folders?path=<path>
 POST /api/local/validate-path

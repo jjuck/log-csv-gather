@@ -1023,6 +1023,41 @@ function setSetupMessage(value) {
   setText("[data-setup-message]", value);
 }
 
+// [찾아보기]: 윈도우 폴더 선택 창을 먼저 띄우고, 띄울 수 없을 때만 화면 안 폴더 탐색기를 연다.
+async function pickFolder(targetName, button) {
+  const selector = targetName === "source_root" ? "[data-setup-source-root]" : "[data-setup-download-root]";
+  const label = button ? button.textContent : "";
+  if (button) {
+    button.disabled = true;
+    button.textContent = "창 여는 중…";
+  }
+  setSetupMessage("윈도우 폴더 선택 창에서 폴더를 고른 뒤 [폴더 선택]을 눌러 주세요.");
+  try {
+    const payload = await fetchJson("/api/local/pick-folder", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target: targetName, initial: getInputValue(selector) || null }),
+    });
+    if (!payload.supported) {
+      setSetupMessage(payload.message || "");
+      await openFolderBrowser(targetName);
+      return;
+    }
+    if (payload.cancelled) {
+      setSetupMessage("폴더 선택을 취소했습니다.");
+      return;
+    }
+    setValue(selector, payload.path);
+    setSetupMessage("");
+    await validateSelectedSetupPath().catch((error) => setSetupMessage(`폴더 확인 실패: ${error.message}`));
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = label;
+    }
+  }
+}
+
 async function openFolderBrowser(targetName) {
   state.folderTarget = targetName;
   const browser = $("[data-folder-browser]");
@@ -1135,7 +1170,7 @@ document.querySelectorAll("[data-setup-source-root], [data-setup-download-root]"
 });
 
 document.querySelectorAll("[data-folder-open]").forEach((button) => {
-  button.addEventListener("click", () => openFolderBrowser(button.dataset.folderOpen).catch((error) => setSetupMessage(`폴더 탐색 실패: ${error.message}`)));
+  button.addEventListener("click", () => pickFolder(button.dataset.folderOpen, button).catch((error) => setSetupMessage(`폴더 선택 실패: ${error.message}`)));
 });
 
 $("[data-folder-browser-close]")?.addEventListener("click", closeFolderBrowser);
