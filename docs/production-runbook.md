@@ -170,13 +170,17 @@ The scanner accepts only:
 
 ```text
 {X|Y|Z}\YYMMDD\YYMMDD_RANC_{group}.csv
+merged\YYMMDD\YYMMDD_RANC_XYZ.csv
 ```
 
 The Drive destination is:
 
 ```text
 logs/ANCR_Sensor/{X|Y|Z}/{machine_id}/YYMMDD/YYMMDD_{X|Y|Z}.csv
+logs/ANCR_Sensor/XYZ/{machine_id}/YYMMDD/YYMMDD_XYZ.csv
 ```
+
+`XYZ` is the inspector's own SN-keyed merge of X/Y/Z (`src/result_writer.py`, `consolidate_previous_days`). The inspector rewrites it whole, keeping the latest row per SN, so it can shrink. It is therefore a replaceable type (`REPLACEABLE_LOG_TYPES`): when its content changes, the uploader overwrites the Drive file and the downloader overwrites the local copy, instead of the append-only rule that still protects X/Y/Z. The inspector's `.state.json` next to it is not uploaded. Management PCs must list `XYZ` in `include_log_types`; existing installs need that line added to `configs\active.yaml`.
 
 `data\input_logs`, the legacy `inspection_results.csv`, and the continuously appended `inspector.log` are not included.
 
@@ -184,7 +188,7 @@ The two daily profiles enforce a D+1 finalized-file policy in Vietnam time (ICT,
 
 Both dedicated PCs must use the Windows Vietnam time zone (ICT, UTC+07:00). Doctor checks this for the daily profiles and reports a timezone failure when the PC is not on UTC+07:00.
 
-Daily CSV headers are validated before upload. Current MES requires a UTF-8 BOM and its exact 8-column header; RANC requires BOM-free UTF-8 and its exact 9-column header. Empty files, header decoding failures, and header mismatches are counted as `invalid_content` and are never uploaded.
+Daily CSV headers are validated before upload. Current MES requires a UTF-8 BOM and its exact 8-column header; RANC requires BOM-free UTF-8 and its exact 9-column header (first data column `SN` or `Input_Filename`); RANC XYZ requires a UTF-8 BOM and the 25-column header `SN, X_Timestamp, … Z_Noise_Level`. Empty files, header decoding failures, and header mismatches are counted as `invalid_content` and are never uploaded.
 
 ## 4. Downloader Config
 

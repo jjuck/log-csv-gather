@@ -135,8 +135,13 @@ barcode_control_test.csv 같은 비정규·테스트 파일은 수집하지 않�
   예: C:\Users\USER\trip-work\py\shinwha\0 release\RANC_Auto_Inspector\data\output_results
 - 수집 파일:
   {X|Y|Z}\YYMMDD\YYMMDD_RANC_{group}.csv
+  merged\YYMMDD\YYMMDD_RANC_XYZ.csv (검사기가 X/Y/Z를 SN 기준으로 묶은 파일)
 - Drive 저장:
   logs/ANCR_Sensor/{X|Y|Z}/{검사기명}/YYMMDD/YYMMDD_{X|Y|Z}.csv
+  logs/ANCR_Sensor/XYZ/{검사기명}/YYMMDD/YYMMDD_XYZ.csv
+- XYZ 파일은 재검사가 있으면 검사기가 통째로 다시 쓰므로, 내용이 바뀌면 Drive와 관리 PC 사본을 덮어씁니다.
+  X/Y/Z 원본은 지금처럼 뒤에 덧붙은 경우만 갱신합니다.
+- merged 폴더의 .state.json은 검사기 내부 파일이라 올리지 않습니다.
 
 data\input_logs, 구형 inspection_results.csv, 계속 커지는 inspector.log는 기본 수집 대상이 아닙니다.
 
@@ -146,11 +151,12 @@ data\input_logs, 구형 inspection_results.csv, 계속 커지는 inspector.log�
 
 두 전용 PC의 Windows 시간대는 베트남 시간(ICT, UTC+07:00)이어야 합니다. Doctor가 이를 검사하며, UTC+07:00이 아니면 시간대 오류로 보고합니다.
 
-또한 Current MES는 UTF-8 BOM이 있는 지정된 8개 열 헤더, RANC는 BOM 없는 UTF-8의 지정된 9개 열 헤더를 확인합니다. 파일명은 맞지만 헤더 형식·헤더 인코딩이 다르거나 빈 파일이면 invalid_content로 집계하고 업로드하지 않습니다.
+또한 Current MES는 UTF-8 BOM이 있는 지정된 8개 열 헤더, RANC는 BOM 없는 UTF-8의 지정된 9개 열 헤더(첫 열 이름 SN 또는 Input_Filename), RANC XYZ는 BOM이 있는 UTF-8의 SN, X_Timestamp … Z_Noise_Level 25개 열 헤더를 확인합니다. 파일명은 맞지만 헤더 형식·헤더 인코딩이 다르거나 빈 파일이면 invalid_content로 집계하고 업로드하지 않습니다.
 
 예를 들어 2026-07-31에 생성 중인 260731 파일은 보류하고, 2026-08-01 실행부터 확정본으로 업로드합니다. 이 정책은 작업 중인 일일 CSV가 먼저 올라간 뒤 내용이 추가되어 Drive conflict가 생기는 것을 방지합니다.
 
-관리 PC에서 세 종류의 로그를 모두 받으려면 include_groups에 Array_MIC, Current_Mes, ANCR_Sensor를, include_log_types에 기존 5개 유형과 Digital, Analog, ANCRMIC, ANCRSensor, X, Y, Z를 허용합니다.
+관리 PC에서 세 종류의 로그를 모두 받으려면 include_groups에 Array_MIC, Current_Mes, ANCR_Sensor를, include_log_types에 기존 5개 유형과 Digital, Analog, ANCRMIC, ANCRSensor, X, Y, Z, XYZ를 허용합니다.
+이미 설치된 관리 PC는 configs\active.yaml의 include_log_types에 XYZ 한 줄을 직접 추가해야 XYZ 파일을 받습니다.
 
 
 4. 화면 보는 법

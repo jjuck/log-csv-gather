@@ -15,6 +15,8 @@ from log_csv_gather.hash_utils import md5_file, md5_prefix
 from log_csv_gather.field_status import sync_uploader_statuses
 from log_csv_gather.merge import PARTS_DIR_NAME, merge_date_dir, merge_needed
 from log_csv_gather.scanner import (
+    REPLACEABLE_LOG_TYPES,
+    UploadCandidate,
     DAILY_SOURCE_UTC_OFFSET,
     UploadScanReport,
     expected_source_folders,
@@ -227,7 +229,7 @@ def run_upload(
                     repo.upsert_upload(_upload_record(candidate, existing, content_hash, "uploaded", now))
                     summary = summary.add_success()
                     logger.info("upload already present %s", candidate.drive_path)
-                elif _source_appended_to_drive(existing, candidate.source_path, candidate.source_size):
+                elif _may_update_drive_file(candidate, existing):
                     updated = drive.update_file(existing.id, candidate.source_path, candidate.drive_path)
                     repo.upsert_upload(_upload_record(candidate, updated, content_hash, "uploaded", now))
                     summary = summary.add_success()
@@ -372,7 +374,7 @@ def run_download(
                     repo.upsert_download(_download_record(drive_file, local_path, parsed, "downloaded", now))
                     summary = summary.add_success()
                     logger.info("download already present %s", local_path)
-                elif _local_is_older_copy(local_size, drive_file):
+                elif _may_refresh_local_copy(parsed, local_size, drive_file):
                     downloaded = drive.download_file(drive_file.id, local_path)
                     repo.upsert_download(
                         _download_record(drive_file, local_path, parsed, "downloaded", now, drive_file=downloaded)
@@ -463,7 +465,7 @@ def run_download_dry_run(
             if local_path.stat().st_size == drive_file.size and local_hash == drive_file.md5_checksum:
                 summary = summary.add_skip()
                 logger.info("download dry-run local file already present %s", local_path)
-            elif _local_is_older_copy(local_path.stat().st_size, drive_file):
+            elif _may_refresh_local_copy(parsed, local_path.stat().st_size, drive_file):
                 summary = _copy_summary(summary, processed_count=summary.processed_count + 1)
                 logger.info("download dry-run would refresh grown file %s", drive_file.path)
             else:
@@ -695,6 +697,20 @@ def _source_appended_to_drive(drive_file: DriveFile, source_path: Path, source_s
         return False
 
 
+def _may_update_drive_file(candidate: UploadCandidate, existing: DriveFile) -> bool:
+    """내용이 다른 Drive 파일을 원본으로 갱신해도 되는가. 파생 파일(XYZ)은 통째로 다시 쓰이므로 항상 허용한다."""
+    if candidate.log_type in REPLACEABLE_LOG_TYPES:
+        return True
+    return _source_appended_to_drive(existing, candidate.source_path, candidate.source_size)
+
+
+def _may_refresh_local_copy(parsed: dict[str, str | None], local_size: int, drive_file: DriveFile) -> bool:
+    """내용이 다른 로컬 사본을 Drive 파일로 다시 받아도 되는가. 파생 파일(XYZ)은 줄어들 수도 있어 항상 허용한다."""
+    if parsed.get("log_type") in REPLACEABLE_LOG_TYPES:
+        return True
+    return _local_is_older_copy(local_size, drive_file)
+
+
 def _local_is_older_copy(local_size: int, drive_file: DriveFile) -> bool:
     """다운로드 쪽 대응 규칙: 로컬 사본이 Drive 파일보다 작으면 이전에 받은 잘린 사본으로 보고 다시 받는다."""
     return local_size < drive_file.size
@@ -729,7 +745,7 @@ def _retry_upload_item(
                 repo.upsert_upload(_upload_record(candidate, existing, item.content_hash, "uploaded", now))
                 logger.info("upload retry already present %s", candidate.drive_path)
                 return summary.replace_failure_with_success()
-            if _source_appended_to_drive(existing, candidate.source_path, candidate.source_size):
+            if _may_update_drive_file(candidate, existing):
                 updated = drive.update_file(existing.id, candidate.source_path, candidate.drive_path)
                 repo.upsert_upload(_upload_record(candidate, updated, item.content_hash, "uploaded", now))
                 logger.info("upload retry updated grown file %s", candidate.drive_path)
@@ -764,7 +780,7 @@ def _retry_download_item(
                 repo.upsert_download(_download_record(item.drive_file, item.local_path, item.parsed, "downloaded", now))
                 logger.info("download retry already present %s", item.local_path)
                 return summary.replace_failure_with_success()
-            if not _local_is_older_copy(item.local_path.stat().st_size, item.drive_file):
+            if not _may_refresh_local_copy(item.parsed, item.local_path.stat().st_size, item.drive_file):
                 error = f"Local conflict at {item.local_path}"
                 repo.upsert_download(
                     _download_record(item.drive_file, item.local_path, item.parsed, "conflict", now, error)

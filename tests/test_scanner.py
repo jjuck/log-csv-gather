@@ -141,7 +141,7 @@ def test_ranc_profile_selects_closed_files_for_each_group_and_allows_missing_fol
         "20260731",
         "20260801",
     ]
-    assert expected_source_folders(config) == ["X", "Y", "Z"]
+    assert expected_source_folders(config) == ["X", "Y", "Z", "merged"]
 
 
 def test_expected_source_folders_preserves_legacy_mapping_behavior(tmp_path: Path) -> None:
@@ -337,4 +337,5 @@ def test_ranc_profile_accepts_sn_header_written_by_current_inspector(tmp_path: P
     report = scan_upload_report(config, now=now)
 
     assert [candidate.log_type for candidate in report.candidates] == ["X", "Y"]
-    assert report.invalid_content == 1
+    # Z(열 부족)와 merged(헤더가 잘린 XYZ)가 형식 오류다.
+    assert report.invalid_content == 2
