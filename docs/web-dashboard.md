@@ -11,13 +11,13 @@ Current agreed UX rules:
 - `configs/active.yaml` is the only mutable per-PC config used by the dashboard.
 - `configs/production.uploader.yaml` and `configs/production.downloader.yaml` are templates/recovery sources.
 - The initial setup dialog edits `active.yaml`; it does not edit the production templates.
-- The setup dialog exposes only the operational fields operators need: role, PC name, Drive root folder ID, uploader log root, downloader download root, and uploader machine name.
+- The setup dialog exposes only the operational fields operators need: role, PC name (management PC only), Drive root folder ID, uploader log root, downloader download root, and uploader machine name. Field PCs enter only the inspector name (`machine_id`); `pc_id` is saved equal to it.
 - OAuth client secret and token paths stay hidden behind the configured defaults.
 - Service account UX is deferred. The dashboard flow assumes OAuth.
 - Saving setup does not run Doctor automatically.
 - Saving setup does not register the Windows scheduled task automatically.
 - After setup changes, the UI should mark Doctor as verification-needed and prompt the operator to run Doctor manually.
-- If setup changes are saved while a scheduled task is registered, the dashboard unregisters the old task and shows that scheduler registration is needed again.
+- Saving setup unregisters an existing scheduled task; the operator turns auto-run back on.
 - If the operator runs Once or registers the scheduler after setup changes but before Doctor, the UI warns and asks for confirmation instead of hard-blocking.
 
 ## Setup Dialog And Folder Browser
@@ -27,7 +27,7 @@ Phase 1 of the next production hardening work adds an initial setup dialog:
 - A visible Setup button opens the dialog at any time.
 - The dialog opens automatically when `active.yaml` is missing or the current config still looks incomplete, such as a placeholder Drive folder ID.
 - Role-specific fields are shown:
-  - uploader: PC name, Drive root folder ID, machine name, and log root folder.
+  - uploader: Drive root folder ID, machine name (inspector name), and log root folder.
   - downloader: PC name, Drive root folder ID, and download root folder.
 - PC name and machine name allow Korean text. Spaces are normalized to `_`; path-unsafe characters are rejected.
 - The default machine name is `성능검사기_1`.
@@ -114,7 +114,7 @@ Phase 3 lets the local dashboard manage the hourly Windows Task Scheduler loop:
 
 - read the configured task name, interval, enabled flag, and current registration state
 - register or update the task from the dashboard
-- change the repeat interval in hours
+- change the repeat interval
 - enable or disable the registered task
 - unregister the task
 - persist scheduler changes back to the same YAML config
@@ -147,14 +147,13 @@ POST /api/state/reset
 }
 ```
 
-The dashboard shows the interval in hours and sends the equivalent `interval_minutes` value to the API. It writes `scheduler.enabled` and `scheduler.interval_minutes` back to the config file before registering the task. The registered task calls the portable launcher when `run.bat` is present:
+The dashboard sends `interval_minutes` to the API and writes `scheduler.enabled` and `scheduler.interval_minutes` back to the config file before registering the task. Turning the auto-run switch on always (re)registers; off disables. The registered task runs the portable `pythonw.exe` (no console window):
 
 ```text
-run.bat upload-once <config-path>
-run.bat download-once <config-path>
+<root>\python\pythonw.exe -X utf8 -s -m log_csv_gather upload|download --config <config-path>
 ```
 
-If `run.bat` is not present, it falls back to the current Python executable and `python -m log_csv_gather upload|download --config <config-path>`.
+It looks for `python\pythonw.exe`, then `.venv\Scripts\pythonw.exe`, then the `pythonw.exe` next to the current interpreter. If none is usable or the command is too long for `schtasks /TR`, it falls back to `run.bat upload-once|download-once <config-path>`, and finally to the current Python executable. The command is fixed at registration time: after upgrading an install registered by an older version, restart the web UI and toggle auto-run on once.
 
 Role switching copies one of these files to `configs/active.yaml`:
 
@@ -166,6 +165,27 @@ configs/production.downloader.yaml
 When a role switch is requested and the current role has a registered scheduled task, the dashboard unregisters the current task before changing `active.yaml`.
 
 The setup dialog supersedes role-only switching for normal operators. Role switching remains as support behavior, while `/api/config/setup` is the preferred path for editing the active config.
+
+## Dashboard Layout
+
+The UI is offline (no external assets) and in Korean, with two tabs: [현황] for operators and [관리자] for support.
+
+[현황]:
+
+- Status hero card with one role-specific main button ([지금 업로드] / [지금 받아오기]).
+- Tiles: last run (including scheduled runs), auto-run switch with interval select, done count, issues.
+- "날짜별 수집 현황": a 24-hour coverage timeline per date; gaps of 2 hours or more are highlighted. Backed by `GET /api/collection?days=&gap_minutes=`; results are cached per file size/mtime.
+- Recent run history, including scheduled runs (CLI scheduled runs record a result with source `scheduler`).
+- Management PC only: the "현장 PC 상태" card, backed by `GET /api/field-status`. One row per inspector (`machine_id`); the latest status per machine wins, so stale files from a renamed PC are hidden. States: `ok`; `late` (age > max(2 x interval, interval + 60 min), interval from `scheduler_interval_minutes` in the uploader status JSON, default 60); `error` (failed or conflict count > 0); `stopped` (no run for more than 24 h). The data comes from `<state_dir>/uploader_status.json`, refreshed on each download run from Drive `status/uploaders/*.json`.
+
+[관리자]: Doctor, Auth, dry-run, scheduler details, config info, danger-zone resets, and app log tail.
+
+A 3-step setup wizard guides first-time setup.
+
+```text
+GET /api/collection?days=14&gap_minutes=120
+GET /api/field-status
+```
 
 ## Observability UX
 

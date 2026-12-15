@@ -54,7 +54,7 @@ The dashboard Local State Reset button backs up and clears only `{state_dir}\sta
 Setup fields:
 
 - role: field PC uploader or management PC downloader
-- PC name: local program identity used for status files
+- PC name: management PC only. Field PCs (uploader) enter only the inspector name (`machine_id`); `pc_id` is saved equal to it
 - uploader source profile: legacy performance inspector, Current MES, or RANC Auto Inspector
 - Drive root folder ID
 - uploader machine name, for example `성능검사기_1`, `current-mes-01`, or `ranc-01`
@@ -63,11 +63,11 @@ Setup fields:
 
 The setup dialog includes a local folder browser. It shows drives and folders from the current PC, hides files, and validates the selected folder immediately. For uploaders, validation checks whether the expected source folders are present. For downloaders, validation checks whether the destination can be created and written.
 
-Saving setup does not run Doctor and does not register the scheduler. After saving, run Doctor manually from the dashboard and review the result before registering the scheduled task.
+Saving setup does not run Doctor and does not register the scheduler. After saving, run Doctor manually from the dashboard and review the result before turning auto-run on.
 
-If setup changes are saved while a scheduled task is already registered, the dashboard unregisters the old task and shows that Scheduler registration is needed again.
+Saving setup always unregisters an existing scheduled task; the operator turns auto-run back on afterwards.
 
-`pc_id` is the stable identity used for Drive status filenames. Every simultaneously active PC or portable copy must use a unique `pc_id`; do not run cloned installations with the same value.
+`pc_id` names the scheduled task (`LogCsvGather-<pc_id>-<role>`) and the Drive status files. Log paths use `machine_id`, so changing `pc_id` never moves data. Every simultaneously active PC or portable copy must use a unique `pc_id`; do not run cloned installations with the same value.
 
 ## 3. Uploader Config
 
@@ -122,7 +122,15 @@ ignore_dirs:
   - fail
 ```
 
-The uploader processes only date folders named exactly `YYYYMMDD` and CSV files whose name contains `总数据`.
+The uploader processes every folder whose name starts with an 8-digit date (regex `^(\d{8})(?!\d)`) and CSV files whose name contains `总数据`. Workers rename a date folder when logs get large (for example `20261201 1` or `20261202-1`) and a new folder with the original name keeps collecting; all of them are collected.
+
+Each file is uploaded to Drive as:
+
+```text
+logs/<group>/<log_type>/<machine_id>/<yymmdd>/<yymmdd>_<type>_<HHMMSS>.csv
+```
+
+`HHMMSS` is the time of the file's first data row, so renaming a folder does not change the key. Header-only files wait until a data row exists. If copied folders produce duplicate keys, the largest file wins. Old Drive files named `<yymmdd>_<type>.csv` (from older versions) are left untouched; after upgrading, history is re-uploaded once under the new names (a one-time duplication on Drive, not ongoing).
 
 For a Current MES-only PC, edit the actual `configs\active.yaml` to use:
 
@@ -179,6 +187,12 @@ Both dedicated PCs must use the Windows Vietnam time zone (ICT, UTC+07:00). Doct
 Daily CSV headers are validated before upload. Current MES requires a UTF-8 BOM and its exact 8-column header; RANC requires BOM-free UTF-8 and its exact 9-column header. Empty files, header decoding failures, and header mismatches are counted as `invalid_content` and are never uploaded.
 
 ## 4. Downloader Config
+
+Chunk files are downloaded to `<download_root>/<group>/<type>/<machine>/<yymmdd>/_parts/` (a legacy-named file also goes to `_parts` if that folder exists). After downloading, each date with parts is merged into `<yymmdd>_<type>.csv` (same name and location as before): union of the parts plus any existing daily file, header written once, exact duplicate rows removed, sorted by time, truncated last line dropped, atomic replace. A file is re-downloaded if the local copy is missing even when the state DB says it was done. Tools that read `download_root` recursively should skip `_parts`.
+
+Drive listing is batched per tree level (up to 40 parent folders per list query), so API calls do not grow one per date folder.
+
+On each download run the management PC also reads Drive `status/uploaders/*.json` (only files whose md5 changed) into `<state_dir>/uploader_status.json`; the dashboard shows it in the "현장 PC 상태" card.
 
 Required values:
 
@@ -251,13 +265,13 @@ Before registering the hourly task:
 - Dry-run shows the expected candidate count.
 - A manual Once run succeeds or has only expected retryable failures.
 
-Then use the dashboard Scheduler panel:
+Then use the dashboard: turn the auto-run switch on in [현황] (or use the Scheduler details in [관리자]) and choose the interval. Turning the switch on always (re)registers the task; turning it off disables it.
 
-1. Set the interval in hours. The default is `1`.
-2. Click register/update.
+1. Set the interval. The default is 1 hour.
+2. Turn auto-run on.
 3. Confirm the task is registered and enabled.
 
-The dashboard persists scheduler settings back to `configs\active.yaml`.
+The dashboard persists scheduler settings back to `configs\active.yaml`. The task runs the portable `pythonw.exe` (no console window) and its command is fixed at registration time; see section 9 for installs registered by older versions.
 
 ## 7. Go/No-Go Checks
 
@@ -267,7 +281,8 @@ Before leaving the PC unattended:
 - `status` shows upload or download counts.
 - `{state_dir}\logs\app.log` has no repeated structural failures.
 - Google Drive has `status/uploaders/{pc_id}.json` or `status/downloaders/{pc_id}.json`.
-- The dashboard Scheduler panel can register, disable, enable, and unregister the task without errors.
+- The dashboard can turn auto-run on and off (register, disable, enable, unregister) without errors.
+- On a management PC, the "현장 PC 상태" card lists each field PC as ok. States: `ok`; `late` (age > max(2 x interval, interval + 60 min); the interval comes from `scheduler_interval_minutes` in the uploader status JSON, default 60); `error` (failed or conflict count > 0); `stopped` (no run for more than 24 h). Only the latest status per `machine_id` is shown, so stale files from a renamed PC are hidden.
 
 ## 8. Retry And Conflict Rules
 
@@ -283,11 +298,11 @@ Structural errors stop early because retries are unlikely to help:
 - uploader source root inaccessible
 - downloader destination root cannot be created or written
 
-`conflict` means different content already exists at the normalized target path and the grow-only rule below does not apply. Conflict items are re-evaluated on every run (they are not skipped forever), so they recover automatically once the grow-only rule applies.
+`conflict` means different content already exists at the normalized target path and the grown-file rule below does not apply. Conflict items are re-evaluated on every run (they are not skipped forever), so they recover automatically once the grow-only rule applies.
 
-Grow-only refresh rule (legacy performance-tester logs are append-only and may be uploaded mid-day when the tester pauses for more than `file_stable_minutes`):
+Grown-file rule (legacy performance-tester logs are append-only and may be uploaded mid-day when the tester pauses for more than `file_stable_minutes`):
 
-- Upload: if the source file is larger than the existing Drive file, the Drive file content is replaced in place (`files.update`; same file id and folder) and the record becomes `uploaded`.
+- Upload: the existing Drive file is updated in place (`files.update`; same file id and folder) only if the source is larger AND the md5 of the source's first `drive.size` bytes equals the Drive md5 (append-only check). Otherwise it is a `conflict`.
 - Download: if the local copy is smaller than the Drive file, it is treated as an older truncated copy and re-downloaded through a `.part` temporary file that replaces the local file only after the download completes.
 - Same size or shrunk with different content: still recorded as `conflict`; nothing is overwritten.
 
@@ -302,14 +317,12 @@ Operational conflict rule:
 
 Do not delete the existing portable directory and replace it with an empty new directory. Use this sequence:
 
-1. Confirm no job is running, unregister the Scheduler task, and close the dashboard.
-2. Back up the entire portable directory.
-3. Preserve these directories when applying the new program files:
-   - `configs`: includes the effective `active.yaml`
-   - `runtime`: includes SQLite state and application logs (and OAuth tokens created by older versions)
-   - `secrets`: includes the OAuth client file and per-role OAuth tokens
-   - `python`: the bundled portable Python runtime
-4. Apply the new program files without deleting or replacing those four directories.
-5. Update the effective `configs\active.yaml` through Setup or by editing that file directly. Updating `examples\uploader.config.yaml` or another template does not modify an existing installation.
-6. Start the dashboard and check Config Summary. Run Auth only if the preserved token is no longer valid, then run Doctor, Dry-run, and Once in that order.
-7. Register the Scheduler task again only after the manual Once run succeeds.
+1. Turn auto-run off in the dashboard (confirm no job is running).
+2. Close the browser tab and the `run.bat` window.
+3. Rename the old `log_csv_gather` folder to `log_csv_gather_old` (this is also the backup).
+4. Copy the new `log_csv_gather` folder in.
+5. Run `run.bat`. `configs`, `secrets`, and `runtime` stay as they are because only the `log_csv_gather` folder is replaced; `configs\active.yaml` is the effective config, and updating `examples\uploader.config.yaml` or another template does not modify an existing installation.
+6. Turn auto-run on. The task command is fixed at registration time, so an install registered by an older version keeps the old command until it is re-registered; turning the switch on re-registers it.
+7. In [관리자], confirm the scheduler command shows `pythonw.exe`, run 연결 점검 (Doctor), and check 날짜별 수집 현황. Run Auth only if the preserved token is no longer valid.
+
+Update the management PC too, so uploaded chunks get merged.
