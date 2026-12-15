@@ -1,8 +1,18 @@
+https://github.com/user-attachments/assets/450ba9ac-1e3a-4b67-a90e-27996a0dc4f7
+
 # log-csv-gather
 
 현장 PC에서 생성되는 CSV 로그를 Google Drive로 업로드하고, 관리 PC에서 같은 Drive 폴더의 로그를 로컬로 다운로드하는 로컬 전용 운영 도구입니다.
 
 일반 사용자는 `run.bat` 하나만 실행해 웹 대시보드에서 초기설정, 인증, 점검, 수동 실행, 스케줄러 등록, 상태 확인을 처리할 수 있습니다.
+
+## 아키텍처
+
+커밋된 소스의 실행 경로를 따라 역할별 CSV 수집·전송과 설정·인증·예약 실행을 정리했습니다. 이미지를 클릭하면 노드별 소스 근거와 경로를 살펴볼 수 있습니다.
+
+[![log-csv-gather 아키텍처](docs/architecture/preview.png)](https://jjuck.github.io/log-csv-gather/architecture/)
+
+[인터랙티브 다이어그램 열기](https://jjuck.github.io/log-csv-gather/architecture/) · 기본 뷰어 조작부는 영어입니다.
 
 ## 주요 기능
 
