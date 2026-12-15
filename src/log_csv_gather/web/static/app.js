@@ -738,6 +738,8 @@ function renderActiveConfig(payload) {
   setText("[data-current-role]", ROLE_LABELS[payload.role] || payload.role || "-");
   setText("[data-active-role]", payload.role === "uploader" ? "현장 PC 업로드" : "관리 PC 다운로드");
   setText("[data-context-pc-id]", payload.pc_id || "-");
+  // 현장 PC는 검사기 이름이 곧 이 PC의 이름이다.
+  setText("[data-display-name]", (payload.role === "uploader" ? payload.machine_id : payload.pc_id) || payload.pc_id || "-");
   setText("[data-config-path]", payload.config_path || "-");
   setText("[data-drive-root]", payload.drive_root_folder_id || "-");
   setText("[data-source-profile]", PROFILE_LABELS[payload.source_profile] || payload.source_profile || "-");
@@ -836,8 +838,12 @@ function showSetupStep(step) {
 function nextSetupStep() {
   if (state.setupStep === 2) {
     const payload = collectSetupPayload();
-    if (!payload.pc_id || !payload.drive_root_folder_id) {
-      setSetupMessage("PC 이름과 Drive 폴더 ID를 입력해 주세요.");
+    if (!payload.drive_root_folder_id) {
+      setSetupMessage("Drive 폴더 ID를 입력해 주세요.");
+      return;
+    }
+    if (!payload.pc_id) {
+      setSetupMessage(payload.role === "uploader" ? "검사기 이름을 입력해 주세요." : "PC 이름을 입력해 주세요.");
       return;
     }
     if (!(payload.source_root || payload.download_root)) {
@@ -856,16 +862,13 @@ function prevSetupStep() {
 
 function renderSetupReview() {
   const payload = collectSetupPayload();
-  const rows = [
-    ["역할", ROLE_LABELS[payload.role]],
-    ["PC 이름", payload.pc_id],
-    ["Drive 폴더 ID", payload.drive_root_folder_id],
-  ];
+  const rows = [["역할", ROLE_LABELS[payload.role]]];
   if (payload.role === "uploader") {
-    rows.push(["로그 종류", PROFILE_LABELS[payload.source_profile]], ["검사기 이름", payload.machine_id], ["로그 폴더", payload.source_root]);
+    rows.push(["검사기 이름", payload.machine_id], ["로그 종류", PROFILE_LABELS[payload.source_profile]], ["로그 폴더", payload.source_root]);
   } else {
-    rows.push(["저장 폴더", payload.download_root]);
+    rows.push(["PC 이름", payload.pc_id], ["저장 폴더", payload.download_root]);
   }
+  rows.push(["Drive 폴더 ID", payload.drive_root_folder_id]);
   const target = $("[data-setup-review]");
   if (target) target.innerHTML = rows.map(([key, value]) => `<dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value || "-")}</dd>`).join("");
 }
@@ -901,6 +904,8 @@ function collectSetupPayload() {
   if (role === "uploader") {
     payload.source_profile = getSetupSourceProfile();
     payload.machine_id = getInputValue("[data-setup-machine-id]") || "성능검사기_1";
+    // 현장 PC는 PC 이름을 따로 받지 않고 검사기 이름과 같게 저장한다(로그 경로에는 영향 없음).
+    payload.pc_id = payload.machine_id;
     payload.source_root = getInputValue("[data-setup-source-root]");
   } else {
     payload.download_root = getInputValue("[data-setup-download-root]");

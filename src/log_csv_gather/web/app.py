@@ -56,7 +56,8 @@ class PathValidationRequest(BaseModel):
 
 class SetupRequest(BaseModel):
     role: str
-    pc_id: str
+    # 현장 PC는 화면에서 검사기 이름만 받으므로 비워 보낼 수 있다(검사기 이름으로 채운다).
+    pc_id: str | None = None
     drive_root_folder_id: str
     source_profile: str | None = None
     machine_id: str | None = None

@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>로그 수집기 - {{ pc_id }}</title>
+    <title>로그 수집기 - {% if role == "uploader" and machine_id != "-" %}{{ machine_id }}{% else %}{{ pc_id }}{% endif %}</title>
     <link rel="stylesheet" href="/static/app.css">
   </head>
   <body data-role="{{ role }}" data-setup-required="{% if doctor_verification_required %}true{% else %}false{% endif %}" data-first-setup="{% if setup_required %}true{% else %}false{% endif %}">
@@ -11,7 +11,7 @@
       <div class="appbar-inner">
         <div class="brand"><span class="brand-mark" aria-hidden="true"></span>로그 수집기</div>
         <div class="pc-meta">
-          <span class="pc-name" data-context-pc-id>{{ pc_id }}</span>
+          <span class="pc-name" data-display-name title="{% if role == "uploader" %}검사기 이름{% else %}PC 이름{% endif %}">{% if role == "uploader" and machine_id != "-" %}{{ machine_id }}{% else %}{{ pc_id }}{% endif %}</span>
           <span class="role-badge" data-current-role>{% if role == "uploader" %}현장 PC · 업로드{% else %}관리 PC · 다운로드{% endif %}</span>
         </div>
         <nav class="tabs" role="tablist" aria-label="화면 전환">
@@ -171,6 +171,7 @@
         <article class="card">
           <div class="card-head"><h2>이 PC 설정</h2><button type="button" class="btn sm spacer" data-setup-edit>설정 변경</button></div>
           <dl class="kv">
+            {% if role != "uploader" %}<dt>PC 이름</dt><dd data-context-pc-id>{{ pc_id }}</dd>{% endif %}
             <dt>역할</dt><dd data-active-role>{% if role == "uploader" %}현장 PC 업로드{% else %}관리 PC 다운로드{% endif %}</dd>
             {% if role == "uploader" %}
             <dt>로그 종류</dt><dd data-source-profile>{{ source_profile }}</dd>
@@ -244,22 +245,20 @@
           </div>
 
           <div class="step-body hidden" data-step="2">
-            <div class="field-row">
-              <label class="field">
-                <span>PC 이름</span>
-                <input type="text" name="pc_id" value="{{ pc_id }}" data-setup-pc-id autocomplete="off">
-                <small>다른 PC와 겹치지 않는 이름</small>
-              </label>
-              <label class="field">
-                <span>Drive 폴더 ID</span>
-                <input type="text" name="drive_root_folder_id" value="{{ drive_root_folder_id }}" data-setup-drive-root autocomplete="off">
-                <small>Drive 폴더 주소에서 folders/ 뒤의 문자열</small>
-              </label>
-            </div>
+            <label class="field">
+              <span>Drive 폴더 ID</span>
+              <input type="text" name="drive_root_folder_id" value="{{ drive_root_folder_id }}" data-setup-drive-root autocomplete="off">
+              <small>Drive 폴더 주소에서 folders/ 뒤의 문자열</small>
+            </label>
 
             <div class="hidden" data-setup-role-panel="uploader">
               <div class="step-body" style="padding:0">
                 <div class="field-row">
+                  <label class="field">
+                    <span>검사기 이름</span>
+                    <input type="text" name="machine_id" value="{{ machine_id if machine_id != '-' else '성능검사기_1' }}" data-setup-machine-id autocomplete="off">
+                    <small>Drive 폴더 이름이 됩니다. 이미 쓰던 이름은 바꾸지 마세요.</small>
+                  </label>
                   <label class="field">
                     <span>로그 종류</span>
                     <select name="source_profile" data-setup-source-profile>
@@ -267,10 +266,6 @@
                       <option value="current_mes_daily" {% if source_profile == "current_mes_daily" %}selected{% endif %}>Current MES</option>
                       <option value="ranc_daily" {% if source_profile == "ranc_daily" %}selected{% endif %}>RANC 자동 검사기</option>
                     </select>
-                  </label>
-                  <label class="field">
-                    <span>검사기 이름</span>
-                    <input type="text" name="machine_id" value="{{ machine_id if machine_id != '-' else '성능검사기_1' }}" data-setup-machine-id autocomplete="off">
                   </label>
                 </div>
                 <label class="field">
@@ -284,6 +279,11 @@
             </div>
 
             <div class="hidden" data-setup-role-panel="downloader">
+              <label class="field" style="margin-bottom:16px">
+                <span>PC 이름</span>
+                <input type="text" name="pc_id" value="{{ pc_id }}" data-setup-pc-id autocomplete="off">
+                <small>다른 관리 PC와 겹치지 않는 이름</small>
+              </label>
               <label class="field">
                 <span>저장 폴더</span>
                 <div class="path-input">

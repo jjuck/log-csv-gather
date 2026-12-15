@@ -371,3 +371,41 @@ def test_setup_api_rejects_path_unsafe_names(tmp_path: Path) -> None:
 
     assert response.status_code == 400
     assert "unsafe" in response.json()["detail"]
+
+
+def test_uploader_setup_without_pc_name_uses_machine_name(tmp_path: Path) -> None:
+    active_path = _write_role_configs(tmp_path)
+    selected_root = tmp_path / "field-root"
+    (selected_root / "HM-3903-011 Test data").mkdir(parents=True)
+    config = load_config(active_path)
+    app = create_app(config, config_path=active_path, port=8765, scheduler_service_factory=lambda _: FakeSchedulerService(config))
+    client = TestClient(app)
+
+    response = client.post(
+        "/api/config/setup",
+        json={
+            "role": "uploader",
+            "drive_root_folder_id": "drive-root-real",
+            "source_profile": "legacy_summary",
+            "machine_id": "HY MIC Machine 1",
+            "source_root": str(selected_root),
+        },
+    )
+
+    assert response.status_code == 200
+    reloaded = load_config(active_path)
+    # PC 이름은 검사기 이름과 같아지고, Drive 경로를 정하는 검사기 이름은 입력값 그대로다.
+    assert reloaded.machine_id == "HY_MIC_Machine_1"
+    assert reloaded.pc_id == "HY_MIC_Machine_1"
+
+
+def test_dashboard_setup_asks_uploader_for_machine_name_only() -> None:
+    html = Path("src/log_csv_gather/web/templates/index.html").read_text(encoding="utf-8")
+    app_js = Path("src/log_csv_gather/web/static/app.js").read_text(encoding="utf-8")
+
+    downloader_panel = html[html.index('data-setup-role-panel="downloader"') :]
+    uploader_panel = html[html.index('data-setup-role-panel="uploader"') : html.index('data-setup-role-panel="downloader"')]
+    assert "data-setup-pc-id" in downloader_panel
+    assert "data-setup-pc-id" not in uploader_panel
+    assert "data-setup-machine-id" in uploader_panel
+    assert "payload.pc_id = payload.machine_id;" in app_js
