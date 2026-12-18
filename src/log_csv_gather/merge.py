@@ -5,7 +5,8 @@
 - 같은 행은 하나만 남기고, 행 시각 순으로 정렬한다.
 - 기존 하루치 파일(예전 방식으로 받은 파일 또는 이전 합본)도 입력에 넣어, 행이 줄어들지 않게 한다.
 - 엑셀로 저장된 조각(log_rows 참고)의 행은, 같은 검사(같은 분 + 같은 시리얼)의 원래 형식 행이 있으면 버리고
-  없을 때만 시각을 검사기 형식으로 바꿔 남긴다. 내용만 지운 빈 행은 버린다.
+  없을 때만 시각을 검사기 형식으로 바꿔 남긴다. 나중에 원래 행이 들어오면 다시 합칠 때 바꿔 둔 행을 뺀다.
+  내용만 지운 빈 행은 버린다.
 - 헤더는 엑셀 흔적이 없는 파일 것을 쓴다(엑셀은 규격값을 반올림해 저장한다).
 """
 
@@ -22,7 +23,6 @@ from log_csv_gather.log_rows import (
     excel_row_time,
     is_blank_row,
     original_row_minute,
-    rewritten_row_time,
     row_key,
 )
 
@@ -64,6 +64,7 @@ def merge_date_dir(date_dir: Path, output_name: str) -> MergeResult | None:
     header_is_clean = False
     newline = b"\n"
     rows: set[bytes] = set()
+    previous_rows: set[bytes] = set()
     excel_rows: list[tuple[bytes, object]] = []
     for index, path in enumerate(inputs):
         data = path.read_bytes()
@@ -74,8 +75,13 @@ def merge_date_dir(date_dir: Path, output_name: str) -> MergeResult | None:
         if split.header and (header is None or (clean and not header_is_clean)):
             header = split.header
             header_is_clean = clean
-        rows.update(split.rows)
+        (previous_rows if path == output_path else rows).update(split.rows)
         excel_rows.extend(split.excel_rows)
+
+    # 조각(_parts)은 지우지 않으므로 엑셀 행의 출처는 매번 조각에서 다시 알 수 있다. 이전 합본에 시각만 바꿔
+    # 넣어 둔 엑셀 행은 원래 행처럼 보이므로, 조각의 엑셀 행을 같은 방식으로 바꾼 것과 같으면 원래 행으로 치지 않는다.
+    converted = {canonical_excel_row(line, when) for line, when in excel_rows}
+    rows.update(previous_rows - converted)
 
     original_keys = {row_key(line, original_row_minute(line)) for line in rows}
     kept: set[bytes] = set()
@@ -130,11 +136,7 @@ def _split_rows(data: bytes) -> _SplitRows:
     seen_data = False
     for line in lines:
         if ROW_TIME_RE.match(line):
-            rewritten = rewritten_row_time(line)
-            if rewritten is not None:
-                excel_rows.append((line, rewritten))
-            else:
-                rows.append(line)
+            rows.append(line)
             seen_data = True
             continue
         when = excel_row_time(line)

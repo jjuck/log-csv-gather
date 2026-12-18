@@ -54,21 +54,6 @@ def excel_row_time(line: bytes) -> datetime | None:
     return None
 
 
-def rewritten_row_time(line: bytes) -> datetime | None:
-    """이전 합본에서 시각만 검사기 형식으로 바꿔 둔 엑셀 행이면 그 시각을 돌려준다.
-
-    검사기는 칸을 따옴표로 감싸지 않고, 엑셀은 탭이 든 시리얼 칸을 따옴표로 감싼다. 이 흔적으로 구분해,
-    나중에 같은 검사의 원래 행이 들어오면 다시 버릴 수 있게 한다.
-    """
-    match = ROW_TIME_RE.match(line)
-    if not match or b'"' not in line:
-        return None
-    try:
-        return datetime(*(int(part) for part in match.groups()))
-    except ValueError:
-        return None
-
-
 def is_blank_row(line: bytes) -> bool:
     """엑셀에서 내용만 지운 행(`,,,,,`)이나 빈 줄."""
     return line.strip(b", \t\r\n") == b""

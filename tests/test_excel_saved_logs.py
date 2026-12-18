@@ -142,6 +142,18 @@ def test_merge_prefers_original_rows_and_keeps_excel_only_rows(tmp_path: Path) -
     )
 
 
+def test_converted_row_without_quotes_is_replaced_when_original_arrives(tmp_path: Path) -> None:
+    parts = tmp_path / "_parts"
+    _write(parts / "261201_LITE_015900.csv", HEADER + b"12/1/2026 1:59,Pass,SN,A\r\n")
+    merge_date_dir(tmp_path, "day.csv")
+    assert (tmp_path / "day.csv").read_bytes() == HEADER + b"2026/12/01 01:59:00,Pass,SN,A\r\n"
+
+    _write(parts / "261201_LITE_015912.csv", HEADER + b"2026/12/01 01:59:12,Pass,SN,A\r\n")
+    merge_date_dir(tmp_path, "day.csv")
+
+    assert (tmp_path / "day.csv").read_bytes() == HEADER + b"2026/12/01 01:59:12,Pass,SN,A\r\n"
+
+
 def test_upload_then_download_end_to_end(tmp_path: Path) -> None:
     root = tmp_path / "source"
     drive = FakeDriveAdapter()
