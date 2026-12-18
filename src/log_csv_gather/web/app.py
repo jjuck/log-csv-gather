@@ -23,6 +23,7 @@ from log_csv_gather.state import reset_state_database
 from log_csv_gather.web.actions import (
     ActionRunner,
     DefaultActionRunner,
+    ack_excel_notice,
     allowed_actions_for_role,
     local_status_payload,
     record_action_result,
@@ -48,6 +49,10 @@ class SchedulerRequest(BaseModel):
 
 class RoleSwitchRequest(BaseModel):
     role: str
+
+
+class ExcelNoticeAckRequest(BaseModel):
+    source_path: str = Field(min_length=1)
 
 
 class PickFolderRequest(BaseModel):
@@ -364,6 +369,12 @@ def create_app(
     @app.get("/api/status")
     async def get_status(details: bool = False) -> dict[str, object]:
         return local_status_payload(current_config(), details=details)
+
+    @app.post("/api/excel-notices/ack")
+    async def acknowledge_excel_notice(request: ExcelNoticeAckRequest) -> dict[str, object]:
+        if not ack_excel_notice(current_config(), request.source_path):
+            raise HTTPException(status_code=404, detail="알림을 찾을 수 없습니다. 화면을 새로고침해 주세요.")
+        return {"acknowledged": True, "source_path": request.source_path}
 
     @app.post("/api/state/reset")
     async def reset_local_state() -> dict[str, object]:

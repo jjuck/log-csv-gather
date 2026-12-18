@@ -22,7 +22,7 @@ from log_csv_gather.scanner import (
     expected_source_folders,
     scan_upload_report,
 )
-from log_csv_gather.state import DownloadRecord, StateRepository, UploadRecord
+from log_csv_gather.state import DownloadRecord, ExcelNotice, StateRepository, UploadRecord
 
 logger = logging.getLogger(__name__)
 
@@ -191,6 +191,8 @@ def run_upload(
         _safe_upsert_json(drive, f"status/uploaders/{config.pc_id}.json", summary.as_status(config, "uploader", now))
         return summary
     summary = _summary_with_scan_report(summary, scan_report)
+    if config.source_profile == "legacy_summary":
+        _record_excel_notices(repo, scan_report, now)
     if config.source_profile != "legacy_summary":
         _emit_upload_scan_report("upload scan", scan_report, summary, progress_callback)
     candidates = scan_report.candidates
@@ -272,6 +274,32 @@ def run_upload(
             _emit_progress("upload retry", retry_index, len(retry_items), summary, progress_callback, 1)
     _safe_upsert_json(drive, f"status/uploaders/{config.pc_id}.json", summary.as_status(config, "uploader", now))
     return summary
+
+
+def _record_excel_notices(repo: StateRepository, scan_report: Any, now: datetime) -> None:
+    """엑셀로 저장된 흔적이 있는 원본을 대시보드 알림 목록에 맞추고, 예전 이름의 보류 기록을 정리한다."""
+    try:
+        notices = [
+            ExcelNotice(
+                source_path=str(candidate.source_path),
+                drive_path=candidate.drive_path,
+                log_type=candidate.log_type,
+                machine_id=candidate.machine_id,
+                target_date_yymmdd=candidate.target_date_yymmdd,
+                excel_rows=candidate.excel_rows,
+                detected_at=now.isoformat(),
+            )
+            for candidate in scan_report.candidates
+            if candidate.excel_rows
+        ]
+        for notice in notices:
+            logger.info("excel-saved source detected %s (%s excel rows)", notice.source_path, notice.excel_rows)
+        repo.sync_excel_notices(notices)
+        retired = repo.retire_legacy_conflicts()
+        if retired:
+            logger.info("removed %s legacy upload conflict record(s)", retired)
+    except Exception:  # pragma: no cover - 알림 기록 실패가 업로드를 막지 않게 한다
+        logger.exception("failed to record excel notices")
 
 
 def run_upload_dry_run(

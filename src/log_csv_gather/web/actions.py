@@ -99,9 +99,14 @@ def local_status_payload(config: AppConfig, details: bool = False) -> dict[str, 
         payload["download_conflicts"] = [
             _download_record_to_dict(record) for record in repo.list_by_status("downloads", "conflict")
         ]
+        payload["excel_notices"] = [asdict(notice) for notice in repo.list_excel_notices()]
         payload["upload_failed"] = [_upload_record_to_dict(record) for record in repo.list_by_status("uploads", "failed")]
         payload["download_failed"] = [_download_record_to_dict(record) for record in repo.list_by_status("downloads", "failed")]
     return payload
+
+
+def ack_excel_notice(config: AppConfig, source_path: str) -> bool:
+    return StateRepository(config.state_dir / "state.sqlite").ack_excel_notice(source_path)
 
 
 def tail_log_lines(config: AppConfig, lines: int = 100) -> list[str]:

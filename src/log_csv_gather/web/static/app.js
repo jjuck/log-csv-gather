@@ -405,6 +405,7 @@ function issueRows() {
   return [
     ...(status.upload_conflicts || []).map((row) => ({ ...row, kind: "upload-conflict" })),
     ...(status.download_conflicts || []).map((row) => ({ ...row, kind: "download-conflict" })),
+    ...(status.excel_notices || []).map((row) => ({ ...row, kind: "excel-saved" })),
     ...(status.upload_failed || []).map((row) => ({ ...row, kind: "upload-failed" })),
     ...(status.download_failed || []).map((row) => ({ ...row, kind: "download-failed" })),
   ];
@@ -523,6 +524,14 @@ function describeIssue(row) {
   if (row.kind === "upload-conflict") {
     return { level: "warn", title: `${name} 업로드 보류`, text: `Drive에 같은 이름인데 내용이 다른 파일이 있어 덮어쓰지 않았습니다. (${where})` };
   }
+  if (row.kind === "excel-saved") {
+    return {
+      level: "warn",
+      title: `${name} 엑셀로 저장된 흔적`,
+      text: `이 로그를 엑셀로 열고 저장해 앞쪽 ${row.excel_rows}행의 시각(초)과 중국어 항목명이 바뀌었습니다. 업로드는 계속되며, 관리 PC가 합칠 때 원래 행을 우선합니다. 확인했으면 [확인함]을 눌러 주세요. (${where})`,
+      ack: true,
+    };
+  }
   if (row.kind === "download-conflict") {
     return { level: "warn", title: `${name} 다운로드 보류`, text: `이 PC에 있는 파일이 Drive 파일과 달라 덮어쓰지 않았습니다. 로컬 파일을 직접 고친 적이 있는지 확인해 주세요. (${where})` };
   }
@@ -542,8 +551,28 @@ function renderIssues() {
   list.innerHTML = rows.map((row) => {
     const issue = describeIssue(row);
     const path = row.local_path || row.source_path || row.drive_path || "";
-    return `<li class="issue ${issue.level}"><span class="issue-dot"></span><span class="issue-title">${escapeHtml(issue.title)}</span><span class="issue-text">${escapeHtml(issue.text)}</span><span class="issue-path">${escapeHtml(path)}</span></li>`;
+    const ack = issue.ack ? `<button type="button" class="btn sm issue-ack" data-excel-ack="${escapeHtml(row.source_path)}">확인함</button>` : "";
+    return `<li class="issue ${issue.level}"><span class="issue-dot"></span><span class="issue-title">${escapeHtml(issue.title)}</span><span class="issue-text">${escapeHtml(issue.text)}</span><span class="issue-path">${escapeHtml(path)}</span>${ack}</li>`;
   }).join("");
+  if (!list.dataset.ackBound) {
+    // 목록은 새로고침마다 다시 그려지므로, 버튼마다가 아니라 목록에 한 번만 연결한다.
+    list.dataset.ackBound = "true";
+    list.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-excel-ack]");
+      if (button && !button.disabled) acknowledgeExcelNotice(button);
+    });
+  }
+}
+
+async function acknowledgeExcelNotice(button) {
+  button.disabled = true;
+  try {
+    await postJson("/api/excel-notices/ack", { source_path: button.dataset.excelAck });
+    await refreshOperational();
+  } catch (error) {
+    button.disabled = false;
+    alert(`확인 처리에 실패했습니다: ${error.message}`);
+  }
 }
 
 function renderHistory() {

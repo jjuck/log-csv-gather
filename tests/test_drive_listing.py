@@ -76,8 +76,8 @@ def test_read_first_row_time_reads_past_long_headers(tmp_path) -> None:
     path = tmp_path / "a.csv"
     header = b"Time," + b"x," * 9000 + b"\r\nLower,1\r\nUpper,2\r\n"
     path.write_bytes(header + b"2026/12/01 07:01:31,1\r\n")
-    assert read_first_row_time(path) == ("070131", True)
+    assert read_first_row_time(path) == ("070131", True, 0)
 
     header_only = tmp_path / "b.csv"
     header_only.write_bytes(header)
-    assert read_first_row_time(header_only) == (None, True)
+    assert read_first_row_time(header_only) == (None, True, 0)

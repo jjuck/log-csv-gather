@@ -4,6 +4,9 @@
 - 헤더(첫 검사 행 앞의 줄들: 항목명, Lower/Upper Limit)는 한 번만 넣는다.
 - 같은 행은 하나만 남기고, 행 시각 순으로 정렬한다.
 - 기존 하루치 파일(예전 방식으로 받은 파일 또는 이전 합본)도 입력에 넣어, 행이 줄어들지 않게 한다.
+- 엑셀로 저장된 조각(log_rows 참고)의 행은, 같은 검사(같은 분 + 같은 시리얼)의 원래 형식 행이 있으면 버리고
+  없을 때만 시각을 검사기 형식으로 바꿔 남긴다. 내용만 지운 빈 행은 버린다.
+- 헤더는 엑셀 흔적이 없는 파일 것을 쓴다(엑셀은 규격값을 반올림해 저장한다).
 """
 
 from __future__ import annotations
@@ -12,7 +15,16 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from log_csv_gather.scanner import ROW_TIME_RE
+from log_csv_gather.log_rows import (
+    ROW_TIME_RE,
+    canonical_excel_row,
+    excel_row_minute,
+    excel_row_time,
+    is_blank_row,
+    original_row_minute,
+    rewritten_row_time,
+    row_key,
+)
 
 PARTS_DIR_NAME = "_parts"
 
@@ -24,6 +36,8 @@ class MergeResult:
     row_count: int
     first_time: str | None
     last_time: str | None
+    excel_rows_kept: int = 0
+    excel_rows_dropped: int = 0
 
 
 def merge_needed(date_dir: Path, output_name: str) -> bool:
@@ -47,16 +61,31 @@ def merge_date_dir(date_dir: Path, output_name: str) -> MergeResult | None:
         inputs.append(output_path)
 
     header: list[bytes] | None = None
+    header_is_clean = False
     newline = b"\n"
     rows: set[bytes] = set()
+    excel_rows: list[tuple[bytes, object]] = []
     for index, path in enumerate(inputs):
         data = path.read_bytes()
         if index == 0 and b"\r\n" in data[:4096]:
             newline = b"\r\n"
-        file_header, file_rows = _split_rows(data)
-        if header is None and file_header:
-            header = file_header
-        rows.update(file_rows)
+        split = _split_rows(data)
+        clean = not split.excel_rows
+        if split.header and (header is None or (clean and not header_is_clean)):
+            header = split.header
+            header_is_clean = clean
+        rows.update(split.rows)
+        excel_rows.extend(split.excel_rows)
+
+    original_keys = {row_key(line, original_row_minute(line)) for line in rows}
+    kept: set[bytes] = set()
+    dropped = 0
+    for line, when in excel_rows:
+        if row_key(line, excel_row_minute(when)) in original_keys:
+            dropped += 1
+            continue
+        kept.add(canonical_excel_row(line, when))
+    rows.update(kept)
 
     ordered = sorted(rows)
     body = newline.join([*(header or []), *ordered])
@@ -71,6 +100,8 @@ def merge_date_dir(date_dir: Path, output_name: str) -> MergeResult | None:
         row_count=len(ordered),
         first_time=_row_time(ordered[0]) if ordered else None,
         last_time=_row_time(ordered[-1]) if ordered else None,
+        excel_rows_kept=len(kept),
+        excel_rows_dropped=dropped,
     )
 
 
@@ -81,16 +112,39 @@ def _part_files(date_dir: Path) -> list[Path]:
     return sorted(path for path in parts_dir.glob("*.csv") if path.is_file())
 
 
-def _split_rows(data: bytes) -> tuple[list[bytes], list[bytes]]:
+@dataclass
+class _SplitRows:
+    header: list[bytes]
+    rows: list[bytes]
+    excel_rows: list[tuple[bytes, object]]
+
+
+def _split_rows(data: bytes) -> _SplitRows:
     lines = data.splitlines()
     # 마지막 줄이 줄바꿈 없이 끝나면 기록 중에 잘린 행일 수 있어 버린다.
     if lines and not data.endswith((b"\n", b"\r")):
         lines = lines[:-1]
-    first_row = next((i for i, line in enumerate(lines) if ROW_TIME_RE.match(line)), None)
-    if first_row is None:
-        return [line for line in lines if line.strip()], []
-    rows = [line for line in lines[first_row:] if ROW_TIME_RE.match(line)]
-    return lines[:first_row], rows
+    header: list[bytes] = []
+    rows: list[bytes] = []
+    excel_rows: list[tuple[bytes, object]] = []
+    seen_data = False
+    for line in lines:
+        if ROW_TIME_RE.match(line):
+            rewritten = rewritten_row_time(line)
+            if rewritten is not None:
+                excel_rows.append((line, rewritten))
+            else:
+                rows.append(line)
+            seen_data = True
+            continue
+        when = excel_row_time(line)
+        if when is not None:
+            excel_rows.append((line, when))
+            seen_data = True
+            continue
+        if not seen_data and not is_blank_row(line):
+            header.append(line)
+    return _SplitRows(header=header, rows=rows, excel_rows=excel_rows)
 
 
 def _row_time(line: bytes) -> str | None:

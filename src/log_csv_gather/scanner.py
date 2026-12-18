@@ -4,16 +4,16 @@ import codecs
 import csv
 import re
 from dataclasses import dataclass
+from typing import NamedTuple
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from log_csv_gather.config import AppConfig
+from log_csv_gather.log_rows import ROW_TIME_RE, excel_row_time
 
 DATE_RE = re.compile(r"^\d{8}$")
 # 작업자가 로그가 커진 날짜 폴더를 "20261201 1", "20261202-1"처럼 이름 바꿔 나누므로, 앞 8자리가 날짜인 폴더를 모두 받는다.
 SPLIT_DATE_DIR_RE = re.compile(r"^(\d{8})(?!\d)")
-# 검사기 행 시각 형식: 2026/12/01 00:00:09 (구분자가 - 인 경우도 받는다)
-ROW_TIME_RE = re.compile(rb"^(\d{4})[/-](\d{2})[/-](\d{2}) (\d{2}):(\d{2}):(\d{2})")
 LEGACY_HEADER_PREFIX = b"Time,"
 FIRST_ROW_SCAN_BYTES = 256 * 1024
 FIRST_ROW_READ_STEP = 8 * 1024
@@ -73,6 +73,14 @@ class UploadCandidate:
     source_size: int
     source_mtime: float
     chunk_start: str | None = None
+    # 엑셀로 저장된 흔적: 첫 원래 형식 행 앞(없으면 파일 전체)에 있는 엑셀 형식 행 수. 0이면 깨끗한 파일.
+    excel_rows: int = 0
+
+
+class FirstRowInfo(NamedTuple):
+    chunk_start: str | None
+    looks_like_inspector_log: bool
+    excel_rows: int = 0
 
 
 @dataclass(frozen=True)
@@ -93,29 +101,50 @@ def chunk_drive_filename(target_date_yymmdd: str, log_type: str, chunk_start: st
     return f"{target_date_yymmdd}_{log_type}.csv"
 
 
-def read_first_row_time(csv_file: Path) -> tuple[str | None, bool]:
-    """(첫 데이터 행 시각 HHMMSS, 검사기 로그 형식 여부)를 돌려준다.
+def read_first_row_time(csv_file: Path) -> FirstRowInfo:
+    """첫 원래 형식 행의 시각(HHMMSS)과 검사기 로그 형식 여부, 엑셀 흔적을 돌려준다.
 
     폴더 이름이 바뀌어도 첫 행 시각은 그대로이므로, 이 값을 조각 파일의 식별자로 쓴다.
+    평소에는 앞부분(FIRST_ROW_SCAN_BYTES)만 읽는다. 엑셀로 저장된 파일은 앞쪽 행이 모두 엑셀 형식으로 바뀌고
+    저장 뒤에 검사기가 이어 쓴 행만 원래 형식이라, 엑셀 행이 보이면 원래 형식 행이 나올 때까지 끝까지 읽는다.
+    원래 형식 행이 하나도 없으면 첫 엑셀 행 시각(초가 없으면 00)을 쓴다.
     """
-    # 매 실행마다 모든 날짜 파일을 여는 단계라, 앞부분만 조금씩 읽는다(첫 행은 보통 첫 수 KB 안에 있다).
-    head = b""
+    first_line: bytes | None = None
+    excel_rows = 0
+    excel_start: str | None = None
+    consumed = 0
+    pending = b""
     with csv_file.open("rb") as file:
-        while len(head) < FIRST_ROW_SCAN_BYTES:
+        while True:
             block = file.read(FIRST_ROW_READ_STEP)
-            head += block
-            lines = head.splitlines()
-            looks_like_inspector_log = bool(lines) and lines[0].lstrip(codecs.BOM_UTF8).startswith(LEGACY_HEADER_PREFIX)
-            # 마지막 줄은 블록 경계에서 잘렸을 수 있으므로, 파일 끝이 아니면 완전한 줄만 본다.
-            complete = lines if not block or head.endswith((b"\n", b"\r")) else lines[:-1]
-            for line in complete:
+            consumed += len(block)
+            pending += block
+            lines = pending.split(b"\n")
+            # 마지막 줄은 블록 경계에서 잘렸을 수 있으므로, 파일 끝이 아니면 다음 블록과 이어 본다.
+            pending = lines.pop() if block else b""
+            for raw in lines:
+                line = raw.rstrip(b"\r")
+                if first_line is None:
+                    first_line = line
                 match = ROW_TIME_RE.match(line)
                 if match:
-                    return b"".join(match.groups()[3:]).decode("ascii"), looks_like_inspector_log
-            if not block:
+                    return FirstRowInfo(
+                        b"".join(match.groups()[3:]).decode("ascii"), _looks_like_inspector(first_line), excel_rows
+                    )
+                when = excel_row_time(line)
+                if when is not None:
+                    excel_rows += 1
+                    if excel_start is None:
+                        excel_start = when.strftime("%H%M%S")
+            if not block or (consumed >= FIRST_ROW_SCAN_BYTES and excel_rows == 0):
                 break
-    lines = head.splitlines()
-    return None, bool(lines) and lines[0].lstrip(codecs.BOM_UTF8).startswith(LEGACY_HEADER_PREFIX)
+    if first_line is None:
+        first_line = pending
+    return FirstRowInfo(excel_start, _looks_like_inspector(first_line), excel_rows)
+
+
+def _looks_like_inspector(first_line: bytes) -> bool:
+    return first_line.lstrip(codecs.BOM_UTF8).startswith(LEGACY_HEADER_PREFIX)
 
 
 def yyyymmdd_to_yymmdd(value: str) -> str:
@@ -209,7 +238,7 @@ def _scan_legacy_summary(config: AppConfig, *, stable_before: float) -> UploadSc
                     unstable += 1
                     continue
                 try:
-                    chunk_start, looks_like_inspector_log = read_first_row_time(csv_file)
+                    chunk_start, looks_like_inspector_log, excel_rows = read_first_row_time(csv_file)
                 except OSError:
                     unstable += 1
                     continue
@@ -243,6 +272,7 @@ def _scan_legacy_summary(config: AppConfig, *, stable_before: float) -> UploadSc
                         source_size=stat.st_size,
                         source_mtime=stat.st_mtime,
                         chunk_start=chunk_start,
+                        excel_rows=excel_rows,
                     )
                 )
     # 폴더를 이름만 바꾸지 않고 복사해 둔 경우, 같은 첫 행 시각의 파일이 여러 개 생긴다. 가장 큰(최신) 것만 올린다.
