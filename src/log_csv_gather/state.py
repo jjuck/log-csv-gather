@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -8,6 +9,9 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+# 조각 파일 이름: <yymmdd>_<type>_<HHMMSS>.csv
+CHUNK_DRIVE_NAME_RE = re.compile(r"_\d{6}\.csv$")
 
 
 @dataclass(frozen=True)
@@ -53,6 +57,20 @@ class DownloadRecord:
 
     def with_status(self, status: str, **changes: object) -> "DownloadRecord":
         return replace(self, status=status, **changes)
+
+
+@dataclass(frozen=True)
+class ExcelNotice:
+    """엑셀로 저장된 흔적이 있는 원본 파일. excel_rows가 확인한 값과 다르면(다시 저장되면) 다시 알린다."""
+
+    source_path: str
+    drive_path: str
+    log_type: str
+    machine_id: str
+    target_date_yymmdd: str
+    excel_rows: int
+    detected_at: str
+    acked_excel_rows: int | None = None
 
 
 @dataclass(frozen=True)
@@ -272,8 +290,82 @@ class StateRepository:
             rows = conn.execute("SELECT * FROM action_results ORDER BY ended_at DESC, action ASC").fetchall()
         return [self._action_result_from_row(row) for row in rows]
 
+    def sync_excel_notices(self, notices: list[ExcelNotice]) -> None:
+        """이번 검사에서 찾은 엑셀 흔적 파일로 목록을 맞춘다. 없어진(고쳐지거나 지워진) 파일은 목록에서 뺀다."""
+        with self._connect() as conn:
+            current = {notice.source_path for notice in notices}
+            for row in conn.execute("SELECT source_path FROM excel_notices").fetchall():
+                if row["source_path"] not in current:
+                    conn.execute("DELETE FROM excel_notices WHERE source_path = ?", (row["source_path"],))
+            for notice in notices:
+                conn.execute(
+                    """
+                    INSERT INTO excel_notices (
+                      source_path, drive_path, log_type, machine_id, target_date_yymmdd, excel_rows, detected_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(source_path) DO UPDATE SET
+                      drive_path=excluded.drive_path,
+                      log_type=excluded.log_type,
+                      machine_id=excluded.machine_id,
+                      target_date_yymmdd=excluded.target_date_yymmdd,
+                      detected_at=CASE WHEN excel_notices.excel_rows = excluded.excel_rows
+                        THEN excel_notices.detected_at ELSE excluded.detected_at END,
+                      excel_rows=excluded.excel_rows
+                    """,
+                    (
+                        notice.source_path,
+                        notice.drive_path,
+                        notice.log_type,
+                        notice.machine_id,
+                        notice.target_date_yymmdd,
+                        notice.excel_rows,
+                        notice.detected_at,
+                    ),
+                )
+
+    def list_excel_notices(self, include_acked: bool = False) -> list[ExcelNotice]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM excel_notices ORDER BY detected_at DESC, source_path ASC").fetchall()
+        notices = [
+            ExcelNotice(
+                source_path=row["source_path"],
+                drive_path=row["drive_path"],
+                log_type=row["log_type"],
+                machine_id=row["machine_id"],
+                target_date_yymmdd=row["target_date_yymmdd"],
+                excel_rows=row["excel_rows"],
+                detected_at=row["detected_at"],
+                acked_excel_rows=row["acked_excel_rows"],
+            )
+            for row in rows
+        ]
+        if include_acked:
+            return notices
+        return [notice for notice in notices if notice.acked_excel_rows != notice.excel_rows]
+
+    def ack_excel_notice(self, source_path: str) -> bool:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE excel_notices SET acked_excel_rows = excel_rows WHERE source_path = ?",
+                (source_path,),
+            )
+        return cursor.rowcount > 0
+
+    def retire_legacy_conflicts(self) -> int:
+        """예전 하루 1파일 이름(<yymmdd>_<type>.csv)으로 남은 업로드 보류 기록을 지운다.
+
+        조각 파일 방식에서는 이 이름을 다시 보지 않으므로, 남겨 두면 확인할 수 없는 알림만 계속 뜬다.
+        """
+        with self._connect() as conn:
+            rows = conn.execute("SELECT id, drive_path FROM uploads WHERE status = 'conflict'").fetchall()
+            stale = [row["id"] for row in rows if not CHUNK_DRIVE_NAME_RE.search(row["drive_path"])]
+            for row_id in stale:
+                conn.execute("DELETE FROM uploads WHERE id = ?", (row_id,))
+        return len(stale)
+
     def clear(self) -> None:
         with self._connect() as conn:
+            conn.execute("DELETE FROM excel_notices")
             conn.execute("DELETE FROM uploads")
             conn.execute("DELETE FROM downloads")
             conn.execute("DELETE FROM action_results")
@@ -333,6 +425,20 @@ class StateRepository:
                   downloaded_at TEXT,
                   last_attempt_at TEXT,
                   last_error TEXT
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS excel_notices (
+                  source_path TEXT PRIMARY KEY,
+                  drive_path TEXT NOT NULL,
+                  log_type TEXT NOT NULL,
+                  machine_id TEXT NOT NULL,
+                  target_date_yymmdd TEXT NOT NULL,
+                  excel_rows INTEGER NOT NULL,
+                  detected_at TEXT NOT NULL,
+                  acked_excel_rows INTEGER
                 )
                 """
             )
