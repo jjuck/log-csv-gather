@@ -169,9 +169,12 @@ source_root: 'C:\Users\USER\trip-work\py\shinwha\0 release\RANC_Auto_Inspector\d
 The scanner accepts only:
 
 ```text
-{X|Y|Z}\YYMMDD\YYMMDD_RANC_{group}.csv
+{X|Y|Z}\YYMMDD_RANC_{group}.csv          (inspector 2026-12-19 and later)
+{X|Y|Z}\YYMMDD\YYMMDD_RANC_{group}.csv   (earlier inspector versions)
 merged\YYMMDD\YYMMDD_RANC_XYZ.csv
 ```
+
+If one date has files in both X/Y/Z locations (the day the inspector was updated), the uploader joins them into `<state_dir>/combined_daily/<type>/YYMMDD_<type>.csv` (dated-folder rows first, header once, duplicate rows dropped) and uploads that file. Other `.csv` files directly under an X/Y/Z folder count as `invalid_name`.
 
 The Drive destination is:
 

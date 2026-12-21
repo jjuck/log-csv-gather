@@ -147,8 +147,11 @@ barcode_control_test.csv 같은 비정규·테스트 파일은 수집하지 않�
 - 로그 폴더 위치: RANC_Auto_Inspector의 data\output_results 폴더
   예: C:\Users\USER\trip-work\py\shinwha\0 release\RANC_Auto_Inspector\data\output_results
 - 수집 파일:
-  {X|Y|Z}\YYMMDD\YYMMDD_RANC_{group}.csv
-  merged\YYMMDD\YYMMDD_RANC_XYZ.csv (검사기가 X/Y/Z를 SN 기준으로 묶은 파일)
+  {X|Y|Z}\YYMMDD_RANC_{group}.csv (검사기 2026-12-19 버전부터: 날짜 폴더 없음)
+  {X|Y|Z}\YYMMDD\YYMMDD_RANC_{group}.csv (이전 버전: 날짜 폴더 안)
+  merged\YYMMDD\YYMMDD_RANC_XYZ.csv (검사기가 X/Y/Z를 SN 기준으로 묶은 파일, 날짜 폴더 유지)
+- 검사기를 바꾼 날처럼 같은 날짜 파일이 두 위치에 나뉘어 있으면, 날짜 폴더 쪽 행 뒤에 새 위치 행을 이어 붙여
+  한 파일로 올립니다(헤더 한 번, 같은 행 한 번).
 - Drive 저장:
   logs/ANCR_Sensor/{X|Y|Z}/{검사기명}/YYMMDD/YYMMDD_{X|Y|Z}.csv
   logs/ANCR_Sensor/XYZ/{검사기명}/YYMMDD/YYMMDD_XYZ.csv
