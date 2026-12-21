@@ -89,3 +89,39 @@ def test_rewritten_xyz_replaces_drive_and_local_copy_while_x_stays_append_only(t
     local_xyz = down.download_root / "ANCR_Sensor" / "XYZ" / "ranc-01" / "260731" / "260731_XYZ.csv"
     assert local_xyz.read_bytes() == rewritten
     assert result.conflict_count == 0
+
+
+def test_scan_reads_flat_xyz_axis_files_and_old_dated_ones(tmp_path: Path) -> None:
+    """RANC 검사기 2026-12-19 버전: X/Y/Z는 날짜 폴더 없이 <종류>/<YYMMDD>_RANC_<종류>.csv. merged는 날짜 폴더 유지."""
+    config = _uploader(tmp_path)
+    out = config.source_root
+    _write(out / "X" / "260730" / "260730_RANC_X.csv", X_HEADER + b"t,SN0,1,1,1,1,1,OK,1\r\n")
+    _write(out / "X" / "260731_RANC_X.csv", X_HEADER + b"t,SN1,1,1,1,1,1,OK,1\r\n")
+    _write(out / "Y" / "260731_RANC_Y.csv", X_HEADER + b"t,SN1,2,2,2,2,2,OK,2\r\n")
+    _write(out / "X" / "260802_RANC_X.csv", X_HEADER + b"t,SN9,1,1,1,1,1,OK,1\r\n")  # 오늘(ICT 기준): 내일 올림
+    _write(out / "X" / "notes.csv", b"x\r\n")
+
+    report = scan_upload_report(config, now=NOW)
+
+    assert sorted(c.drive_path for c in report.candidates) == [
+        "logs/ANCR_Sensor/X/ranc-01/260730/260730_X.csv",
+        X_PATH,
+        "logs/ANCR_Sensor/Y/ranc-01/260731/260731_Y.csv",
+    ]
+    assert (report.current_day, report.invalid_name) == (1, 1)
+
+
+def test_day_split_between_dated_and_flat_files_is_uploaded_as_one(tmp_path: Path) -> None:
+    """검사기를 바꾼 날은 오전 행이 날짜 폴더, 오후 행이 새 위치에 있다. 한 파일로 이어 붙여 올린다."""
+    config = _uploader(tmp_path)
+    out = config.source_root
+    _write(out / "X" / "260731" / "260731_RANC_X.csv", X_HEADER + b"am,SN1,1,1,1,1,1,OK,1\r\n")
+    _write(out / "X" / "260731_RANC_X.csv", X_HEADER + b"pm,SN2,1,1,1,1,1,OK,1\r\n")
+    drive = FakeDriveAdapter()
+    repo = StateRepository(tmp_path / "state" / "state.sqlite")
+
+    first = run_upload(config, drive, repo, now=NOW)
+    second = run_upload(config, drive, repo, now=NOW)
+
+    assert drive.files_by_path[X_PATH].content == X_HEADER + b"am,SN1,1,1,1,1,1,OK,1\r\npm,SN2,1,1,1,1,1,OK,1\r\n"
+    assert (first.success_count, second.success_count, second.skipped_count) == (1, 0, 1)

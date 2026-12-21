@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import codecs
 import csv
+import os
 import re
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -320,23 +321,36 @@ def _scan_daily_profile(
         root = config.source_root / source_folder
         if not root.is_dir():
             continue
+        # 날짜별 원본 파일. 예전 구조는 <종류>/<YYMMDD>/<YYMMDD>_<표시>_<종류>.csv,
+        # RANC 검사기 2026-12-19 버전부터 X/Y/Z는 날짜 폴더 없이 <종류>/<YYMMDD>_<표시>_<종류>.csv 이다.
+        # 검사기를 바꾼 날에는 같은 날짜 파일이 두 곳에 나뉘어 있을 수 있다.
+        sources_by_date: dict[str, list[Path]] = {}
         for date_dir in sorted(path for path in root.iterdir() if path.is_dir()):
             target_date = date_dir.name
             if not SHORT_DATE_RE.fullmatch(target_date):
                 invalid_name += sum(1 for path in date_dir.glob("*.csv") if path.is_file())
                 continue
-            source_date = f"20{target_date}"
-            try:
-                embedded_date = datetime.strptime(source_date, "%Y%m%d").date()
-            except ValueError:
-                invalid_name += sum(1 for path in date_dir.glob("*.csv") if path.is_file())
-                continue
-
             expected_filename = f"{target_date}_{filename_marker}_{log_type}.csv"
             csv_files = sorted(path for path in date_dir.iterdir() if path.is_file() and path.suffix == ".csv")
             invalid_name += sum(1 for path in csv_files if path.name != expected_filename)
             csv_file = next((path for path in csv_files if path.name == expected_filename), None)
-            if csv_file is None:
+            if csv_file is not None:
+                sources_by_date.setdefault(target_date, []).append(csv_file)
+        flat_name = re.compile(rf"^(\d{{6}})_{re.escape(filename_marker)}_{re.escape(log_type)}\.csv$")
+        for csv_file in sorted(path for path in root.iterdir() if path.is_file() and path.suffix == ".csv"):
+            match = flat_name.match(csv_file.name)
+            if match is None:
+                if config.source_profile == "ranc_daily":
+                    invalid_name += 1
+                continue
+            sources_by_date.setdefault(match.group(1), []).append(csv_file)
+
+        for target_date, source_files in sorted(sources_by_date.items()):
+            source_date = f"20{target_date}"
+            try:
+                embedded_date = datetime.strptime(source_date, "%Y%m%d").date()
+            except ValueError:
+                invalid_name += len(source_files)
                 continue
             if embedded_date == today_source_timezone:
                 current_day += 1
@@ -344,13 +358,19 @@ def _scan_daily_profile(
             if embedded_date > today_source_timezone:
                 invalid_name += 1
                 continue
-            stat = csv_file.stat()
-            if stat.st_mtime > stable_before:
+            if any(path.stat().st_mtime > stable_before for path in source_files):
                 unstable += 1
                 continue
-            if not _daily_csv_header_is_valid(csv_file, config.source_profile, log_type):
+            if not all(_daily_csv_header_is_valid(path, config.source_profile, log_type) for path in source_files):
                 invalid_content += 1
                 continue
+            csv_file = source_files[0]
+            if len(source_files) > 1:
+                assert config.state_dir is not None
+                csv_file = _combine_daily_sources(
+                    source_files, config.state_dir / "combined_daily" / log_type / f"{target_date}_{log_type}.csv"
+                )
+            stat = csv_file.stat()
 
             drive_path = "/".join(
                 [
@@ -389,6 +409,39 @@ def ranc_merged_header() -> tuple[str, ...]:
     """RANC 검사기의 merged/<날짜>/<날짜>_RANC_XYZ.csv 헤더: SN, X_Timestamp, X_dBFS, …, Z_Noise_Level."""
     fields = [field for field in PROFILE_CSV_HEADERS["ranc_daily"] if field != "Input_Filename"]
     return ("SN",) + tuple(f"{group}_{field}" for group in ("X", "Y", "Z") for field in fields)
+
+
+def _combine_daily_sources(source_files: list[Path], output_path: Path) -> Path:
+    """같은 날짜 원본이 날짜 폴더와 종류 폴더 바로 아래로 나뉜 경우, 한 파일로 이어 붙여 올린다.
+
+    예전 위치(날짜 폴더) 파일을 먼저, 새 위치 파일을 뒤에 둔다. 헤더는 한 번만, 같은 행은 한 번만 넣는다.
+    내용이 같으면 파일을 다시 쓰지 않아 수정 시각이 유지된다(매 실행 다시 올리지 않게).
+    """
+    lines: list[bytes] = []
+    seen: set[bytes] = set()
+    newline = b"\r\n"
+    # source_files는 날짜 폴더 파일이 먼저 오도록 모아 둔 순서 그대로 쓴다.
+    for index, path in enumerate(source_files):
+        data = path.read_bytes()
+        if index == 0 and b"\r\n" not in data[:4096] and b"\n" in data[:4096]:
+            newline = b"\n"
+        file_lines = data.splitlines()
+        if not file_lines:
+            continue
+        header, rows = file_lines[0], file_lines[1:]
+        if not lines:
+            lines.append(header)
+        for row in rows:
+            if row.strip() and row not in seen:
+                seen.add(row)
+                lines.append(row)
+    content = newline.join(lines) + newline
+    if not output_path.exists() or output_path.read_bytes() != content:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = output_path.with_name(output_path.name + ".part")
+        temp_path.write_bytes(content)
+        os.replace(temp_path, output_path)
+    return output_path
 
 
 def _daily_csv_header_is_valid(csv_file: Path, source_profile: str, log_type: str | None = None) -> bool:
